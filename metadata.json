@@ -1,0 +1,6 @@
+{
+  "name": "CyberGuard NG",
+  "description": "Interactive cybersecurity awareness and phishing simulation platform tailored to Nigerian and African digital threats.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
