@@ -1,122 +1,100 @@
 import { relations } from 'drizzle-orm';
 import {
   boolean,
-  integer,
-  jsonb,
   pgTable,
   text,
   timestamp,
-  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 
-export interface QuizQuestion {
-  question: string;
-  options: string[];
-  correct_index: number;
-  explanation: string;
-}
-
-export const profiles = pgTable('profiles', {
+export const profiles = pgTable('fud_profiles', {
   id: uuid('id').defaultRandom().primaryKey(),
   uid: text('uid').unique(),
   email: text('email').notNull().unique(),
   passwordHash: text('password_hash'),
   fullName: text('full_name').notNull(),
-  role: text('role').notNull().default('user'),
-  cyberScore: integer('cyber_score').notNull().default(50),
-  badges: jsonb('badges').$type<string[]>().notNull().default([]),
+  role: text('role').notNull().default('reporter'), // 'reporter' | 'analyst' | 'admin'
+  affiliation: text('affiliation').notNull().default('Student'),
+  departmentOrFaculty: text('department_or_faculty')
+    .notNull()
+    .default('Faculty of Computing and Information Technology'),
+  staffOrRegNo: text('staff_or_reg_no'),
   isDemo: boolean('is_demo').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
-export const learningModules = pgTable('learning_modules', {
+export const incidents = pgTable('fud_incidents', {
   id: uuid('id').defaultRandom().primaryKey(),
-  title: text('title').notNull(),
-  category: text('category').notNull(),
-  summary: text('summary').notNull(),
-  contentMarkdown: text('content_markdown').notNull(),
-  durationMins: integer('duration_mins').notNull(),
-  quizQuestions: jsonb('quiz_questions').$type<QuizQuestion[]>().notNull(),
-  sortOrder: integer('sort_order').notNull().default(0),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-});
-
-export const userModuleProgress = pgTable(
-  'user_module_progress',
-  {
-    id: uuid('id').defaultRandom().primaryKey(),
-    userId: uuid('user_id')
-      .references(() => profiles.id, { onDelete: 'cascade' })
-      .notNull(),
-    moduleId: uuid('module_id')
-      .references(() => learningModules.id, { onDelete: 'cascade' })
-      .notNull(),
-    completed: boolean('completed').notNull().default(false),
-    quizScore: integer('quiz_score').notNull().default(0),
-    completedAt: timestamp('completed_at').defaultNow().notNull(),
-  },
-  (table) => [uniqueIndex('user_module_unique_idx').on(table.userId, table.moduleId)]
-);
-
-export const phishingScenarios = pgTable('phishing_scenarios', {
-  id: uuid('id').defaultRandom().primaryKey(),
-  channel: text('channel').notNull(), // 'email' | 'sms' | 'whatsapp'
-  senderName: text('sender_name').notNull(),
-  senderAddressOrNumber: text('sender_address_or_number').notNull(),
-  subject: text('subject'),
-  body: text('body').notNull(),
-  suspiciousLink: text('suspicious_link'),
-  isPhishing: boolean('is_phishing').notNull(),
-  redFlags: jsonb('red_flags').$type<string[]>().notNull(),
-  difficulty: text('difficulty').notNull(), // 'Beginner' | 'Intermediate' | 'Advanced'
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-});
-
-export const phishingAttempts = pgTable('phishing_attempts', {
-  id: uuid('id').defaultRandom().primaryKey(),
-  userId: uuid('user_id')
+  trackingCode: text('tracking_code').notNull().unique(),
+  reporterId: uuid('reporter_id')
     .references(() => profiles.id, { onDelete: 'cascade' })
     .notNull(),
-  scenarioId: uuid('scenario_id')
-    .references(() => phishingScenarios.id, { onDelete: 'cascade' })
-    .notNull(),
-  userVerdict: text('user_verdict').notNull(), // 'phishing' | 'safe'
-  isCorrect: boolean('is_correct').notNull(),
+  assignedAnalystId: uuid('assigned_analyst_id').references(() => profiles.id, {
+    onDelete: 'set null',
+  }),
+  title: text('title').notNull(),
+  category: text('category').notNull(),
+  severity: text('severity').notNull(),
+  status: text('status').notNull().default('Submitted'),
+  affectedSystem: text('affected_system').notNull(),
+  campusLocation: text('campus_location').notNull(),
+  description: text('description').notNull(),
+  iocNotes: text('ioc_notes'),
+  resolutionSummary: text('resolution_summary'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const incidentUpdates = pgTable('fud_incident_updates', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  incidentId: uuid('incident_id')
+    .references(() => incidents.id, { onDelete: 'cascade' })
+    .notNull(),
+  actorId: uuid('actor_id')
+    .references(() => profiles.id, { onDelete: 'cascade' })
+    .notNull(),
+  updateType: text('update_type').notNull(),
+  message: text('message').notNull(),
+  isInternalOnly: boolean('is_internal_only').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const securityAdvisories = pgTable('fud_security_advisories', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  title: text('title').notNull(),
+  severity: text('severity').notNull(),
+  summary: text('summary').notNull(),
+  recommendedAction: text('recommended_action').notNull(),
+  publishedAt: timestamp('published_at').defaultNow().notNull(),
 });
 
 export const profilesRelations = relations(profiles, ({ many }) => ({
-  moduleProgress: many(userModuleProgress),
-  phishingAttempts: many(phishingAttempts),
+  reportedIncidents: many(incidents, { relationName: 'reporter' }),
+  assignedIncidents: many(incidents, { relationName: 'analyst' }),
+  updates: many(incidentUpdates),
 }));
 
-export const learningModulesRelations = relations(learningModules, ({ many }) => ({
-  progressRecords: many(userModuleProgress),
-}));
-
-export const userModuleProgressRelations = relations(userModuleProgress, ({ one }) => ({
-  user: one(profiles, {
-    fields: [userModuleProgress.userId],
+export const incidentsRelations = relations(incidents, ({ one, many }) => ({
+  reporter: one(profiles, {
+    fields: [incidents.reporterId],
     references: [profiles.id],
+    relationName: 'reporter',
   }),
-  module: one(learningModules, {
-    fields: [userModuleProgress.moduleId],
-    references: [learningModules.id],
-  }),
-}));
-
-export const phishingScenariosRelations = relations(phishingScenarios, ({ many }) => ({
-  attempts: many(phishingAttempts),
-}));
-
-export const phishingAttemptsRelations = relations(phishingAttempts, ({ one }) => ({
-  user: one(profiles, {
-    fields: [phishingAttempts.userId],
+  assignedAnalyst: one(profiles, {
+    fields: [incidents.assignedAnalystId],
     references: [profiles.id],
+    relationName: 'analyst',
   }),
-  scenario: one(phishingScenarios, {
-    fields: [phishingAttempts.scenarioId],
-    references: [phishingScenarios.id],
+  updates: many(incidentUpdates),
+}));
+
+export const incidentUpdatesRelations = relations(incidentUpdates, ({ one }) => ({
+  incident: one(incidents, {
+    fields: [incidentUpdates.incidentId],
+    references: [incidents.id],
+  }),
+  actor: one(profiles, {
+    fields: [incidentUpdates.actorId],
+    references: [profiles.id],
   }),
 }));

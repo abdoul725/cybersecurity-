@@ -26,6 +26,7 @@ export default defineConfig({
   out: './drizzle',
   dialect: 'postgresql',
   schemaFilter: ['public'],
+  tablesFilter: ['fud_*'],
   dbCredentials: {
     host: sqlHost,
     user: user,

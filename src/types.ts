@@ -1,106 +1,98 @@
 export type AppRoute =
   | 'landing'
   | 'login'
-  | 'dashboard'
-  | 'simulator'
-  | 'learn'
-  | 'tools'
-  | 'admin';
+  | 'report'
+  | 'incidents'
+  | 'incident-detail'
+  | 'soc'
+  | 'analytics';
+
+export type UserRole = 'reporter' | 'analyst' | 'admin';
+
+export type SeverityLevel = 'Critical' | 'High' | 'Medium' | 'Low';
+
+export type IncidentStatus =
+  | 'Submitted'
+  | 'Triaged'
+  | 'Investigating'
+  | 'Contained'
+  | 'Resolved'
+  | 'Closed';
 
 export interface Profile {
   id: string;
   uid: string | null;
   email: string;
   fullName: string;
-  role: 'user' | 'admin' | string;
-  cyberScore: number;
-  badges: string[];
+  role: UserRole | string;
+  affiliation: string;
+  departmentOrFaculty: string;
+  staffOrRegNo: string | null;
   isDemo: boolean;
   createdAt: string;
 }
 
-export interface DashboardStats {
-  completedModules: number;
-  totalModules: number;
-  totalAttempts: number;
-  correctAttempts: number;
-  detectionAccuracy: number;
-  totalScenarios: number;
-}
-
-export interface QuizQuestion {
-  question: string;
-  options: string[];
-  correct_index: number;
-  explanation: string;
-}
-
-export interface ModuleProgress {
-  completed: boolean;
-  quizScore: number;
-  completedAt: string;
-}
-
-export interface LearningModule {
+export interface Incident {
   id: string;
+  trackingCode: string;
+  reporterId: string;
+  assignedAnalystId: string | null;
   title: string;
   category: string;
-  summary: string;
-  contentMarkdown: string;
-  durationMins: number;
-  quizQuestions: QuizQuestion[];
-  sortOrder: number;
-  progress: ModuleProgress | null;
-}
-
-export interface PhishingScenario {
-  id: string;
-  channel: 'email' | 'sms' | 'whatsapp';
-  senderName: string;
-  senderAddressOrNumber: string;
-  subject: string | null;
-  body: string;
-  suspiciousLink: string | null;
-  difficulty: 'Beginner' | 'Intermediate' | 'Advanced';
-  attempted?: boolean;
-  lastAttempt?: {
-    userVerdict: 'phishing' | 'safe';
-    isCorrect: boolean;
-    createdAt: string;
-  } | null;
-  isPhishing?: boolean;
-  redFlags?: string[];
-}
-
-export interface PhishingAttemptRecord {
-  id: string;
-  userId: string;
-  scenarioId: string;
-  userVerdict: 'phishing' | 'safe';
-  isCorrect: boolean;
+  severity: SeverityLevel;
+  status: IncidentStatus;
+  affectedSystem: string;
+  campusLocation: string;
+  description: string;
+  iocNotes: string | null;
+  resolutionSummary: string | null;
   createdAt: string;
+  updatedAt: string;
+  reporter?: Profile | null;
+  assignedAnalyst?: Profile | null;
 }
 
-export interface AdminAnalytics {
-  metrics: {
-    totalUsers: number;
-    avgCyberScore: number;
-    overallFailRate: number;
-    totalAttempts: number;
-    totalScenarios: number;
-    totalModules: number;
+export interface IncidentUpdate {
+  id: string;
+  incidentId: string;
+  actorId: string;
+  updateType: 'Status Change' | 'Investigation Note' | 'Containment Action' | 'Resolution' | string;
+  message: string;
+  isInternalOnly: boolean;
+  createdAt: string;
+  actor?: Profile | null;
+}
+
+export interface SecurityAdvisory {
+  id: string;
+  title: string;
+  severity: SeverityLevel;
+  summary: string;
+  recommendedAction: string;
+  publishedAt: string;
+}
+
+export interface SocOverview {
+  kpis: {
+    openIncidents: number;
+    criticalHighActive: number;
+    avgResolveHours: number;
+    totalReports: number;
   };
-  mostFailedScenarios: Array<{
-    id: string;
-    label: string;
-    senderName: string;
-    channel: string;
-    difficulty: string;
-    isPhishing: boolean;
-    totalAttempts: number;
-    failedAttempts: number;
-    failRate: number;
-  }>;
-  scenarios: PhishingScenario[];
-  modules: LearningModule[];
+  incidents: Incident[];
+  analysts: Profile[];
+  advisories: SecurityAdvisory[];
+}
+
+export interface AnalyticsData {
+  totals: {
+    totalIncidents: number;
+    openIncidents: number;
+    resolvedCount: number;
+    resolutionRate: number;
+  };
+  byCategory: Array<{ name: string; count: number }>;
+  bySeverity: Array<{ name: string; count: number }>;
+  byStatus: Array<{ name: string; count: number }>;
+  byLocation: Array<{ name: string; count: number }>;
 }

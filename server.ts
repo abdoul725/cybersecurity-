@@ -2,21 +2,20 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
-  learningModules,
-  phishingAttempts,
-  phishingScenarios,
+  incidents,
+  incidentUpdates,
   profiles,
-  userModuleProgress,
+  securityAdvisories,
 } from './src/db/schema.ts';
 import { ensureSeeded } from './src/db/seed.ts';
 import {
   type AuthRequest,
   hashPassword,
-  optionalAuth,
   requireAdmin,
+  requireAnalystOrAdmin,
   requireAuth,
   sanitizeProfile,
   signSessionToken,
@@ -26,52 +25,126 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const VALID_CATEGORIES = new Set([
+  'Phishing & Credential Theft',
+  'Account Compromise (Portal/Email/LMS)',
+  'Malware / Ransomware',
+  'Campus Network & Wi-Fi Anomaly',
+  'Unauthorized Access / Data Exposure',
+  'Website Defacement / Service Disruption',
+]);
+
+const VALID_SEVERITIES = new Set(['Critical', 'High', 'Medium', 'Low']);
+const VALID_STATUSES = new Set([
+  'Submitted',
+  'Triaged',
+  'Investigating',
+  'Contained',
+  'Resolved',
+  'Closed',
+]);
+
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 
-// Health check
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
 });
 
-// Public landing preview (non-sensitive teaser scenarios & counts)
-app.get('/api/public/preview', async (_req, res) => {
+// Public landing page: advisories + non-sensitive summary counts
+app.get('/api/public/landing', async (_req, res) => {
   try {
     await ensureSeeded();
-    const scenarios = await db
-      .select({
-        id: phishingScenarios.id,
-        channel: phishingScenarios.channel,
-        senderName: phishingScenarios.senderName,
-        senderAddressOrNumber: phishingScenarios.senderAddressOrNumber,
-        subject: phishingScenarios.subject,
-        body: phishingScenarios.body,
-        suspiciousLink: phishingScenarios.suspiciousLink,
-        difficulty: phishingScenarios.difficulty,
-        isPhishing: phishingScenarios.isPhishing,
-        redFlags: phishingScenarios.redFlags,
-      })
-      .from(phishingScenarios)
-      .orderBy(asc(phishingScenarios.createdAt))
-      .limit(3);
+    const advisories = await db
+      .select()
+      .from(securityAdvisories)
+      .orderBy(desc(securityAdvisories.publishedAt))
+      .limit(6);
 
-    const modules = await db
+    const allIncidents = await db
       .select({
-        id: learningModules.id,
-        title: learningModules.title,
-        category: learningModules.category,
-        durationMins: learningModules.durationMins,
+        status: incidents.status,
+        severity: incidents.severity,
       })
-      .from(learningModules)
-      .orderBy(asc(learningModules.sortOrder));
+      .from(incidents);
+
+    const openCount = allIncidents.filter(
+      (i) => i.status !== 'Resolved' && i.status !== 'Closed'
+    ).length;
+    const resolvedCount = allIncidents.filter(
+      (i) => i.status === 'Resolved' || i.status === 'Closed'
+    ).length;
 
     res.json({
-      previewScenarios: scenarios,
-      modulesSummary: modules,
+      advisories,
+      summary: {
+        totalIncidents: allIncidents.length,
+        openCount,
+        resolvedCount,
+        advisoryCount: advisories.length,
+      },
     });
   } catch (error: unknown) {
-    console.error('Public preview error:', error);
-    res.status(500).json({ error: 'Unable to load threat preview right now.' });
+    console.error('Landing fetch error:', error);
+    res.status(500).json({ error: 'Unable to load FUD-CSIRT advisories.' });
+  }
+});
+
+// Public incident status lookup by tracking code (non-sensitive fields only)
+app.get('/api/public/track/:code', async (req, res) => {
+  try {
+    await ensureSeeded();
+    const code = String(req.params.code || '').trim().toUpperCase();
+    if (!code || !/^FUD-INC-\d{4}-\d{3,}$/.test(code)) {
+      return res.status(400).json({
+        error: 'Enter a valid tracking code format (e.g., FUD-INC-2026-001).',
+      });
+    }
+
+    const rows = await db
+      .select({
+        id: incidents.id,
+        trackingCode: incidents.trackingCode,
+        category: incidents.category,
+        severity: incidents.severity,
+        status: incidents.status,
+        affectedSystem: incidents.affectedSystem,
+        campusLocation: incidents.campusLocation,
+        createdAt: incidents.createdAt,
+        updatedAt: incidents.updatedAt,
+      })
+      .from(incidents)
+      .where(eq(incidents.trackingCode, code))
+      .limit(1);
+
+    if (!rows[0]) {
+      return res.status(404).json({ error: `No incident found with tracking code ${code}.` });
+    }
+
+    const publicMilestones = await db
+      .select({
+        id: incidentUpdates.id,
+        updateType: incidentUpdates.updateType,
+        message: incidentUpdates.message,
+        createdAt: incidentUpdates.createdAt,
+      })
+      .from(incidentUpdates)
+      .where(
+        and(
+          eq(incidentUpdates.incidentId, rows[0].id),
+          eq(incidentUpdates.isInternalOnly, false)
+        )
+      )
+      .orderBy(asc(incidentUpdates.createdAt));
+
+    const { id: _hiddenId, ...publicIncident } = rows[0];
+    res.json({
+      incident: publicIncident,
+      milestones: publicMilestones,
+    });
+  } catch (error: unknown) {
+    console.error('Public track error:', error);
+    res.status(500).json({ error: 'Failed to look up incident status.' });
   }
 });
 
@@ -79,7 +152,15 @@ app.get('/api/public/preview', async (_req, res) => {
 app.post('/api/auth/register', async (req, res) => {
   try {
     await ensureSeeded();
-    const { fullName, email, password } = req.body ?? {};
+    const {
+      fullName,
+      email,
+      password,
+      affiliation,
+      departmentOrFaculty,
+      staffOrRegNo,
+    } = req.body ?? {};
+
     if (
       typeof fullName !== 'string' ||
       fullName.trim().length < 2 ||
@@ -111,9 +192,19 @@ app.post('/api/auth/register', async (req, res) => {
         email: normalizedEmail,
         passwordHash,
         fullName: fullName.trim(),
-        role: 'user',
-        cyberScore: 50,
-        badges: [],
+        role: 'reporter',
+        affiliation:
+          typeof affiliation === 'string' && affiliation.trim()
+            ? affiliation.trim()
+            : 'Student',
+        departmentOrFaculty:
+          typeof departmentOrFaculty === 'string' && departmentOrFaculty.trim()
+            ? departmentOrFaculty.trim()
+            : 'Faculty of Computing and Information Technology',
+        staffOrRegNo:
+          typeof staffOrRegNo === 'string' && staffOrRegNo.trim()
+            ? staffOrRegNo.trim()
+            : null,
         isDemo: false,
       })
       .returning();
@@ -161,11 +252,14 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-// Demo Sign-In (strictly scoped to seeded isDemo = true profiles for project defense demonstration)
+// Demo Sign-In (strictly scoped to seeded isDemo = true profiles for presentation evaluation)
 app.post('/api/auth/demo', async (req, res) => {
   try {
     await ensureSeeded();
-    const role = req.body?.role === 'admin' ? 'admin' : 'user';
+    const requestedRole = req.body?.role;
+    const role =
+      requestedRole === 'admin' || requestedRole === 'analyst' ? requestedRole : 'reporter';
+
     const rows = await db
       .select()
       .from(profiles)
@@ -187,535 +281,549 @@ app.post('/api/auth/demo', async (req, res) => {
   }
 });
 
-// Sync Firebase Google Sign-In user to PostgreSQL profile
+// Sync Firebase Google Sign-In
 app.post('/api/auth/firebase-sync', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    res.json({ profile: req.profile });
-  } catch (error: unknown) {
-    console.error('Firebase sync error:', error);
-    res.status(500).json({ error: 'Failed to synchronize account profile.' });
-  }
+  res.json({ profile: req.profile });
 });
 
-// Current User Profile + Dashboard Stats
+// Current authenticated profile + summary counts
 app.get('/api/auth/me', requireAuth, async (req: AuthRequest, res) => {
   try {
     await ensureSeeded();
     const profile = req.profile!;
-
-    const progressRows = await db
-      .select()
-      .from(userModuleProgress)
-      .where(eq(userModuleProgress.userId, profile.id));
-
-    const attempts = await db
-      .select()
-      .from(phishingAttempts)
-      .where(eq(phishingAttempts.userId, profile.id))
-      .orderBy(desc(phishingAttempts.createdAt));
-
-    const [{ value: totalModules }] = await db
-      .select({ value: sql<number>`cast(count(*) as int)` })
-      .from(learningModules);
-
-    const [{ value: totalScenarios }] = await db
-      .select({ value: sql<number>`cast(count(*) as int)` })
-      .from(phishingScenarios);
-
-    const completedModules = progressRows.filter((p) => p.completed).length;
-    const totalAttempts = attempts.length;
-    const correctAttempts = attempts.filter((a) => a.isCorrect).length;
-    const detectionAccuracy =
-      totalAttempts > 0 ? Math.round((correctAttempts / totalAttempts) * 100) : 0;
+    const myIncidents = await db
+      .select({
+        id: incidents.id,
+        status: incidents.status,
+      })
+      .from(incidents)
+      .where(eq(incidents.reporterId, profile.id));
 
     res.json({
       profile,
-      stats: {
-        completedModules,
-        totalModules,
-        totalAttempts,
-        correctAttempts,
-        detectionAccuracy,
-        totalScenarios,
+      summary: {
+        myTotalReports: myIncidents.length,
+        myOpenReports: myIncidents.filter(
+          (i) => i.status !== 'Resolved' && i.status !== 'Closed'
+        ).length,
       },
-      progress: progressRows,
-      attempts,
     });
   } catch (error: unknown) {
-    console.error('Profile fetch error:', error);
-    res.status(500).json({ error: 'Failed to load user profile.' });
+    console.error('Me fetch error:', error);
+    res.status(500).json({ error: 'Failed to load profile.' });
   }
 });
 
-// Learning Modules + User Progress
-app.get('/api/modules', optionalAuth, async (req: AuthRequest, res) => {
+// List incidents (reporters see own incidents; analysts/admins see all)
+app.get('/api/incidents', requireAuth, async (req: AuthRequest, res) => {
   try {
     await ensureSeeded();
-    const modules = await db
-      .select()
-      .from(learningModules)
-      .orderBy(asc(learningModules.sortOrder), asc(learningModules.createdAt));
+    const profile = req.profile!;
+    const isSoc = profile.role === 'analyst' || profile.role === 'admin';
 
-    let progressMap: Record<string, { completed: boolean; quizScore: number; completedAt: Date }> = {};
-    if (req.profile) {
-      const progressRows = await db
-        .select()
-        .from(userModuleProgress)
-        .where(eq(userModuleProgress.userId, req.profile.id));
-      for (const row of progressRows) {
-        progressMap[row.moduleId] = {
-          completed: row.completed,
-          quizScore: row.quizScore,
-          completedAt: row.completedAt,
-        };
-      }
-    }
+    const allProfiles = await db.select().from(profiles);
+    const profileMap = new Map(allProfiles.map((p) => [p.id, sanitizeProfile(p)]));
+
+    const rows = isSoc
+      ? await db.select().from(incidents).orderBy(desc(incidents.createdAt))
+      : await db
+          .select()
+          .from(incidents)
+          .where(eq(incidents.reporterId, profile.id))
+          .orderBy(desc(incidents.createdAt));
 
     res.json({
-      modules: modules.map((m) => ({
-        ...m,
-        progress: progressMap[m.id] || null,
+      incidents: rows.map((inc) => ({
+        ...inc,
+        reporter: profileMap.get(inc.reporterId) ?? null,
+        assignedAnalyst: inc.assignedAnalystId
+          ? profileMap.get(inc.assignedAnalystId) ?? null
+          : null,
       })),
     });
   } catch (error: unknown) {
-    console.error('Modules fetch error:', error);
-    res.status(500).json({ error: 'Failed to load learning modules.' });
+    console.error('List incidents error:', error);
+    res.status(500).json({ error: 'Failed to load incidents.' });
   }
 });
 
-// Submit Learning Module Quiz
-app.post('/api/modules/:id/submit-quiz', requireAuth, async (req: AuthRequest, res) => {
+// Submit a new incident report
+app.post('/api/incidents', requireAuth, async (req: AuthRequest, res) => {
   try {
     await ensureSeeded();
-    const moduleId = String(req.params.id);
-    const answers = req.body?.answers;
-
-    const moduleRows = await db
-      .select()
-      .from(learningModules)
-      .where(eq(learningModules.id, moduleId))
-      .limit(1);
-
-    const mod = moduleRows[0];
-    if (!mod) {
-      return res.status(404).json({ error: 'Learning module not found.' });
-    }
-
-    if (!Array.isArray(answers) || answers.length !== mod.quizQuestions.length) {
-      return res.status(400).json({ error: 'Please answer every question before submitting.' });
-    }
-
-    let correctCount = 0;
-    const results = mod.quizQuestions.map((q, idx) => {
-      const selected = Number(answers[idx]);
-      const isCorrect = selected === q.correct_index;
-      if (isCorrect) correctCount++;
-      return {
-        questionIndex: idx,
-        selected,
-        correctIndex: q.correct_index,
-        isCorrect,
-        explanation: q.explanation,
-      };
-    });
-
-    const scorePercent = Math.round((correctCount / mod.quizQuestions.length) * 100);
-    const passed = scorePercent >= 67;
-
-    const existingProgress = await db
-      .select()
-      .from(userModuleProgress)
-      .where(
-        and(
-          eq(userModuleProgress.userId, req.profile!.id),
-          eq(userModuleProgress.moduleId, mod.id)
-        )
-      )
-      .limit(1);
-
-    const wasAlreadyCompleted = existingProgress[0]?.completed ?? false;
-
-    await db
-      .insert(userModuleProgress)
-      .values({
-        userId: req.profile!.id,
-        moduleId: mod.id,
-        completed: passed || wasAlreadyCompleted,
-        quizScore: Math.max(scorePercent, existingProgress[0]?.quizScore ?? 0),
-        completedAt: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: [userModuleProgress.userId, userModuleProgress.moduleId],
-        set: {
-          completed: passed || wasAlreadyCompleted,
-          quizScore: Math.max(scorePercent, existingProgress[0]?.quizScore ?? 0),
-          completedAt: new Date(),
-        },
-      });
-
-    // Update cyber_score (+5 on first completion) and badges
-    const allCompleted = await db
-      .select()
-      .from(userModuleProgress)
-      .where(
-        and(
-          eq(userModuleProgress.userId, req.profile!.id),
-          eq(userModuleProgress.completed, true)
-        )
-      );
-
-    const [currentProfile] = await db
-      .select()
-      .from(profiles)
-      .where(eq(profiles.id, req.profile!.id))
-      .limit(1);
-
-    let updatedScore = currentProfile.cyberScore;
-    if (passed && !wasAlreadyCompleted) {
-      updatedScore = Math.min(100, updatedScore + 5);
-    }
-
-    const badgeSet = new Set<string>(currentProfile.badges ?? []);
-    const newBadges: string[] = [];
-    const maybeAddBadge = (name: string) => {
-      if (!badgeSet.has(name)) {
-        badgeSet.add(name);
-        newBadges.push(name);
-      }
-    };
-
-    if (passed) {
-      if (mod.title.toLowerCase().includes('2fa') || mod.category === 'Authentication') {
-        maybeAddBadge('2FA Defender');
-      }
-      if (mod.title.toLowerCase().includes('bvn') || mod.category === 'Financial Security') {
-        maybeAddBadge('BVN Guardian');
-      }
-      if (allCompleted.length >= 4) {
-        maybeAddBadge('Cyber Academy Graduate');
-      }
-    }
-
-    const [updatedProfile] = await db
-      .update(profiles)
-      .set({
-        cyberScore: updatedScore,
-        badges: Array.from(badgeSet),
-      })
-      .where(eq(profiles.id, req.profile!.id))
-      .returning();
-
-    res.json({
-      scorePercent,
-      passed,
-      results,
-      newBadges,
-      profile: sanitizeProfile(updatedProfile),
-    });
-  } catch (error: unknown) {
-    console.error('Submit quiz error:', error);
-    res.status(500).json({ error: 'Failed to grade module quiz.' });
-  }
-});
-
-// Phishing Scenarios for Simulator
-app.get('/api/scenarios', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    await ensureSeeded();
-    const scenarios = await db
-      .select()
-      .from(phishingScenarios)
-      .orderBy(asc(phishingScenarios.createdAt));
-
-    const userAttempts = await db
-      .select()
-      .from(phishingAttempts)
-      .where(eq(phishingAttempts.userId, req.profile!.id))
-      .orderBy(desc(phishingAttempts.createdAt));
-
-    const latestAttemptByScenario = new Map<string, typeof phishingAttempts.$inferSelect>();
-    for (const attempt of userAttempts) {
-      if (!latestAttemptByScenario.has(attempt.scenarioId)) {
-        latestAttemptByScenario.set(attempt.scenarioId, attempt);
-      }
-    }
-
-    res.json({
-      scenarios: scenarios.map((s) => {
-        const attempt = latestAttemptByScenario.get(s.id);
-        return {
-          id: s.id,
-          channel: s.channel,
-          senderName: s.senderName,
-          senderAddressOrNumber: s.senderAddressOrNumber,
-          subject: s.subject,
-          body: s.body,
-          suspiciousLink: s.suspiciousLink,
-          difficulty: s.difficulty,
-          // Reveal verdict & red flags only if the user already attempted this scenario
-          attempted: Boolean(attempt),
-          lastAttempt: attempt
-            ? {
-                userVerdict: attempt.userVerdict,
-                isCorrect: attempt.isCorrect,
-                createdAt: attempt.createdAt,
-              }
-            : null,
-          isPhishing: attempt ? s.isPhishing : undefined,
-          redFlags: attempt ? s.redFlags : undefined,
-        };
-      }),
-    });
-  } catch (error: unknown) {
-    console.error('Scenarios fetch error:', error);
-    res.status(500).json({ error: 'Failed to load phishing scenarios.' });
-  }
-});
-
-// Submit Phishing Simulator Attempt
-app.post('/api/scenarios/:id/attempt', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    await ensureSeeded();
-    const scenarioId = String(req.params.id);
-    const verdict = req.body?.verdict;
-    if (verdict !== 'phishing' && verdict !== 'safe') {
-      return res.status(400).json({ error: 'Verdict must be either "phishing" or "safe".' });
-    }
-
-    const rows = await db
-      .select()
-      .from(phishingScenarios)
-      .where(eq(phishingScenarios.id, scenarioId))
-      .limit(1);
-
-    const scenario = rows[0];
-    if (!scenario) {
-      return res.status(404).json({ error: 'Scenario not found.' });
-    }
-
-    const expectedVerdict = scenario.isPhishing ? 'phishing' : 'safe';
-    const isCorrect = verdict === expectedVerdict;
-    const scoreDelta = isCorrect ? 5 : -5;
-
-    await db.insert(phishingAttempts).values({
-      userId: req.profile!.id,
-      scenarioId: scenario.id,
-      userVerdict: verdict,
-      isCorrect,
-    });
-
-    const [currentProfile] = await db
-      .select()
-      .from(profiles)
-      .where(eq(profiles.id, req.profile!.id))
-      .limit(1);
-
-    const nextScore = Math.max(0, Math.min(100, currentProfile.cyberScore + scoreDelta));
-
-    const allAttempts = await db
-      .select()
-      .from(phishingAttempts)
-      .where(eq(phishingAttempts.userId, req.profile!.id));
-
-    const correctTotal = allAttempts.filter((a) => a.isCorrect).length;
-    const accuracy = allAttempts.length > 0 ? correctTotal / allAttempts.length : 0;
-
-    const badgeSet = new Set<string>(currentProfile.badges ?? []);
-    const newBadges: string[] = [];
-    if (correctTotal >= 3 && !badgeSet.has('Phish Spotter')) {
-      badgeSet.add('Phish Spotter');
-      newBadges.push('Phish Spotter');
-    }
-    if (correctTotal >= 6 && accuracy >= 0.75 && !badgeSet.has('Scam Proof')) {
-      badgeSet.add('Scam Proof');
-      newBadges.push('Scam Proof');
-    }
-
-    const [updatedProfile] = await db
-      .update(profiles)
-      .set({
-        cyberScore: nextScore,
-        badges: Array.from(badgeSet),
-      })
-      .where(eq(profiles.id, req.profile!.id))
-      .returning();
-
-    res.json({
-      isCorrect,
-      scoreDelta,
-      isPhishing: scenario.isPhishing,
-      redFlags: scenario.redFlags,
-      newBadges,
-      profile: sanitizeProfile(updatedProfile),
-    });
-  } catch (error: unknown) {
-    console.error('Submit attempt error:', error);
-    res.status(500).json({ error: 'Failed to record simulator decision.' });
-  }
-});
-
-// Admin Analytics
-app.get('/api/admin/analytics', requireAuth, requireAdmin, async (_req: AuthRequest, res) => {
-  try {
-    await ensureSeeded();
-
-    const allProfiles = await db.select().from(profiles);
-    const allAttempts = await db.select().from(phishingAttempts);
-    const allScenarios = await db.select().from(phishingScenarios);
-    const allModules = await db
-      .select()
-      .from(learningModules)
-      .orderBy(asc(learningModules.sortOrder));
-
-    const totalUsers = allProfiles.length;
-    const avgCyberScore =
-      totalUsers > 0
-        ? Math.round(allProfiles.reduce((acc, p) => acc + p.cyberScore, 0) / totalUsers)
-        : 0;
-
-    const totalAttempts = allAttempts.length;
-    const failedAttempts = allAttempts.filter((a) => !a.isCorrect).length;
-    const overallFailRate =
-      totalAttempts > 0 ? Math.round((failedAttempts / totalAttempts) * 100) : 0;
-
-    const scenarioStats = allScenarios.map((scenario) => {
-      const sAttempts = allAttempts.filter((a) => a.scenarioId === scenario.id);
-      const sFailed = sAttempts.filter((a) => !a.isCorrect).length;
-      const failRate =
-        sAttempts.length > 0 ? Math.round((sFailed / sAttempts.length) * 100) : 0;
-      return {
-        id: scenario.id,
-        label:
-          scenario.senderName.length > 20
-            ? scenario.senderName.slice(0, 18) + '…'
-            : scenario.senderName,
-        senderName: scenario.senderName,
-        channel: scenario.channel,
-        difficulty: scenario.difficulty,
-        isPhishing: scenario.isPhishing,
-        totalAttempts: sAttempts.length,
-        failedAttempts: sFailed,
-        failRate,
-      };
-    });
-
-    const mostFailedScenarios = [...scenarioStats]
-      .sort((a, b) => b.failedAttempts - a.failedAttempts || b.failRate - a.failRate)
-      .slice(0, 6);
-
-    res.json({
-      metrics: {
-        totalUsers,
-        avgCyberScore,
-        overallFailRate,
-        totalAttempts,
-        totalScenarios: allScenarios.length,
-        totalModules: allModules.length,
-      },
-      mostFailedScenarios,
-      scenarios: allScenarios,
-      modules: allModules,
-    });
-  } catch (error: unknown) {
-    console.error('Admin analytics error:', error);
-    res.status(500).json({ error: 'Failed to load admin analytics.' });
-  }
-});
-
-// Admin: Create Phishing Scenario
-app.post('/api/admin/scenarios', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
-  try {
+    const profile = req.profile!;
     const {
-      channel,
-      senderName,
-      senderAddressOrNumber,
-      subject,
-      body,
-      suspiciousLink,
-      isPhishing,
-      redFlags,
-      difficulty,
+      title,
+      category,
+      severity,
+      affectedSystem,
+      campusLocation,
+      description,
+      iocNotes,
     } = req.body ?? {};
 
     if (
-      !['email', 'sms', 'whatsapp'].includes(channel) ||
-      typeof senderName !== 'string' ||
-      !senderName.trim() ||
-      typeof senderAddressOrNumber !== 'string' ||
-      !senderAddressOrNumber.trim() ||
-      typeof body !== 'string' ||
-      !body.trim() ||
-      typeof isPhishing !== 'boolean' ||
-      !Array.isArray(redFlags) ||
-      redFlags.length === 0 ||
-      !['Beginner', 'Intermediate', 'Advanced'].includes(difficulty)
+      typeof title !== 'string' ||
+      title.trim().length < 5 ||
+      !VALID_CATEGORIES.has(category) ||
+      !VALID_SEVERITIES.has(severity) ||
+      typeof affectedSystem !== 'string' ||
+      !affectedSystem.trim() ||
+      typeof campusLocation !== 'string' ||
+      !campusLocation.trim() ||
+      typeof description !== 'string' ||
+      description.trim().length < 10
     ) {
-      return res.status(400).json({ error: 'All scenario fields and at least one red flag are required.' });
+      return res.status(400).json({
+        error: 'Complete all required fields (title, category, severity, system, location, and description).',
+      });
     }
 
+    const year = new Date().getFullYear();
+    const existingCodes = await db
+      .select({ trackingCode: incidents.trackingCode })
+      .from(incidents);
+
+    let maxSeq = 0;
+    const prefix = `FUD-INC-${year}-`;
+    for (const row of existingCodes) {
+      if (row.trackingCode.startsWith(prefix)) {
+        const num = Number.parseInt(row.trackingCode.slice(prefix.length), 10);
+        if (Number.isFinite(num) && num > maxSeq) {
+          maxSeq = num;
+        }
+      }
+    }
+    const trackingCode = `${prefix}${String(maxSeq + 1).padStart(3, '0')}`;
+
     const [created] = await db
-      .insert(phishingScenarios)
+      .insert(incidents)
       .values({
-        channel,
-        senderName: senderName.trim(),
-        senderAddressOrNumber: senderAddressOrNumber.trim(),
-        subject: typeof subject === 'string' && subject.trim() ? subject.trim() : null,
-        body: body.trim(),
-        suspiciousLink:
-          typeof suspiciousLink === 'string' && suspiciousLink.trim()
-            ? suspiciousLink.trim()
-            : null,
-        isPhishing,
-        redFlags: redFlags.map((r) => String(r).trim()).filter(Boolean),
-        difficulty,
+        trackingCode,
+        reporterId: profile.id,
+        title: title.trim(),
+        category,
+        severity,
+        status: 'Submitted',
+        affectedSystem: affectedSystem.trim(),
+        campusLocation: campusLocation.trim(),
+        description: description.trim(),
+        iocNotes:
+          typeof iocNotes === 'string' && iocNotes.trim() ? iocNotes.trim() : null,
       })
       .returning();
 
-    res.status(201).json({ scenario: created });
+    await db.insert(incidentUpdates).values({
+      incidentId: created.id,
+      actorId: profile.id,
+      updateType: 'Status Change',
+      message: 'Incident submitted via FUD-CSIRT Portal.',
+      isInternalOnly: false,
+    });
+
+    res.status(201).json({ incident: created });
   } catch (error: unknown) {
-    console.error('Create scenario error:', error);
-    res.status(500).json({ error: 'Failed to create phishing scenario.' });
+    console.error('Create incident error:', error);
+    res.status(500).json({ error: 'Failed to submit incident report.' });
   }
 });
 
-// Admin: Create Learning Module
-app.post('/api/admin/modules', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+// Get single incident + timeline updates (strict ownership & internal note filtering)
+app.get('/api/incidents/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const { title, category, summary, contentMarkdown, durationMins, quizQuestions } = req.body ?? {};
+    await ensureSeeded();
+    const profile = req.profile!;
+    const incidentId = String(req.params.id);
+    const isSoc = profile.role === 'analyst' || profile.role === 'admin';
 
-    if (
-      typeof title !== 'string' ||
-      !title.trim() ||
-      typeof category !== 'string' ||
-      !category.trim() ||
-      typeof summary !== 'string' ||
-      !summary.trim() ||
-      typeof contentMarkdown !== 'string' ||
-      !contentMarkdown.trim() ||
-      !Number.isFinite(Number(durationMins)) ||
-      !Array.isArray(quizQuestions) ||
-      quizQuestions.length === 0
-    ) {
-      return res.status(400).json({ error: 'Provide module details and at least one quiz question.' });
+    const rows = await db
+      .select()
+      .from(incidents)
+      .where(eq(incidents.id, incidentId))
+      .limit(1);
+
+    const inc = rows[0];
+    if (!inc) {
+      return res.status(404).json({ error: 'Incident not found.' });
     }
 
+    if (!isSoc && inc.reporterId !== profile.id) {
+      return res.status(403).json({ error: 'Forbidden: You can only view your own incident reports.' });
+    }
+
+    const allProfiles = await db.select().from(profiles);
+    const profileMap = new Map(allProfiles.map((p) => [p.id, sanitizeProfile(p)]));
+
+    const updates = await db
+      .select()
+      .from(incidentUpdates)
+      .where(eq(incidentUpdates.incidentId, inc.id))
+      .orderBy(asc(incidentUpdates.createdAt));
+
+    const visibleUpdates = isSoc
+      ? updates
+      : updates.filter((u) => !u.isInternalOnly);
+
+    res.json({
+      incident: {
+        ...inc,
+        reporter: profileMap.get(inc.reporterId) ?? null,
+        assignedAnalyst: inc.assignedAnalystId
+          ? profileMap.get(inc.assignedAnalystId) ?? null
+          : null,
+      },
+      updates: visibleUpdates.map((u) => ({
+        ...u,
+        actor: profileMap.get(u.actorId) ?? null,
+      })),
+    });
+  } catch (error: unknown) {
+    console.error('Get incident detail error:', error);
+    res.status(500).json({ error: 'Failed to load incident details.' });
+  }
+});
+
+// Post follow-up context or SOC investigation update
+app.post('/api/incidents/:id/updates', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    await ensureSeeded();
+    const profile = req.profile!;
+    const incidentId = String(req.params.id);
+    const isSoc = profile.role === 'analyst' || profile.role === 'admin';
+
+    const rows = await db
+      .select()
+      .from(incidents)
+      .where(eq(incidents.id, incidentId))
+      .limit(1);
+
+    const inc = rows[0];
+    if (!inc) {
+      return res.status(404).json({ error: 'Incident not found.' });
+    }
+    if (!isSoc && inc.reporterId !== profile.id) {
+      return res.status(403).json({ error: 'Forbidden: Cannot update an incident you did not report.' });
+    }
+
+    const { message, updateType, isInternalOnly } = req.body ?? {};
+    if (typeof message !== 'string' || message.trim().length < 2) {
+      return res.status(400).json({ error: 'Update message cannot be empty.' });
+    }
+
+    const allowedSocTypes = new Set([
+      'Status Change',
+      'Investigation Note',
+      'Containment Action',
+      'Resolution',
+    ]);
+
+    const resolvedType =
+      isSoc && allowedSocTypes.has(updateType) ? updateType : 'Investigation Note';
+    const resolvedInternal = isSoc ? Boolean(isInternalOnly) : false;
+
     const [created] = await db
-      .insert(learningModules)
+      .insert(incidentUpdates)
       .values({
-        title: title.trim(),
-        category: category.trim(),
-        summary: summary.trim(),
-        contentMarkdown: contentMarkdown.trim(),
-        durationMins: Math.max(1, Math.round(Number(durationMins))),
-        quizQuestions,
-        sortOrder: 99,
+        incidentId: inc.id,
+        actorId: profile.id,
+        updateType: resolvedType,
+        message: message.trim(),
+        isInternalOnly: resolvedInternal,
       })
       .returning();
 
-    res.status(201).json({ module: created });
+    await db
+      .update(incidents)
+      .set({ updatedAt: new Date() })
+      .where(eq(incidents.id, inc.id));
+
+    res.status(201).json({
+      update: {
+        ...created,
+        actor: profile,
+      },
+    });
   } catch (error: unknown) {
-    console.error('Create module error:', error);
-    res.status(500).json({ error: 'Failed to create learning module.' });
+    console.error('Post incident update error:', error);
+    res.status(500).json({ error: 'Failed to post update.' });
+  }
+});
+
+// SOC Workbench Overview (analyst + admin)
+app.get('/api/soc/overview', requireAuth, requireAnalystOrAdmin, async (_req: AuthRequest, res) => {
+  try {
+    await ensureSeeded();
+    const allIncidents = await db
+      .select()
+      .from(incidents)
+      .orderBy(desc(incidents.createdAt));
+
+    const allProfiles = await db.select().from(profiles);
+    const profileMap = new Map(allProfiles.map((p) => [p.id, sanitizeProfile(p)]));
+
+    const analysts = allProfiles
+      .filter((p) => p.role === 'analyst' || p.role === 'admin')
+      .map(sanitizeProfile);
+
+    const openIncidents = allIncidents.filter(
+      (i) => i.status !== 'Resolved' && i.status !== 'Closed'
+    );
+    const criticalHighActive = openIncidents.filter(
+      (i) => i.severity === 'Critical' || i.severity === 'High'
+    );
+    const resolvedIncidents = allIncidents.filter(
+      (i) => i.status === 'Resolved' || i.status === 'Closed'
+    );
+
+    const avgResolveHours =
+      resolvedIncidents.length > 0
+        ? Math.round(
+            resolvedIncidents.reduce((sum, inc) => {
+              const diffHrs =
+                (new Date(inc.updatedAt).getTime() - new Date(inc.createdAt).getTime()) /
+                3600000;
+              return sum + Math.max(1, diffHrs);
+            }, 0) / resolvedIncidents.length
+          )
+        : 0;
+
+    const advisories = await db
+      .select()
+      .from(securityAdvisories)
+      .orderBy(desc(securityAdvisories.publishedAt));
+
+    res.json({
+      kpis: {
+        openIncidents: openIncidents.length,
+        criticalHighActive: criticalHighActive.length,
+        avgResolveHours,
+        totalReports: allIncidents.length,
+      },
+      incidents: allIncidents.map((inc) => ({
+        ...inc,
+        reporter: profileMap.get(inc.reporterId) ?? null,
+        assignedAnalyst: inc.assignedAnalystId
+          ? profileMap.get(inc.assignedAnalystId) ?? null
+          : null,
+      })),
+      analysts,
+      advisories,
+    });
+  } catch (error: unknown) {
+    console.error('SOC overview error:', error);
+    res.status(500).json({ error: 'Failed to load SOC workbench.' });
+  }
+});
+
+// SOC: Triage / Assign / Advance Status / Resolution Summary
+app.patch('/api/soc/incidents/:id', requireAuth, requireAnalystOrAdmin, async (req: AuthRequest, res) => {
+  try {
+    await ensureSeeded();
+    const actor = req.profile!;
+    const incidentId = String(req.params.id);
+
+    const rows = await db
+      .select()
+      .from(incidents)
+      .where(eq(incidents.id, incidentId))
+      .limit(1);
+
+    const existing = rows[0];
+    if (!existing) {
+      return res.status(404).json({ error: 'Incident not found.' });
+    }
+
+    const { assignedAnalystId, severity, status, resolutionSummary } = req.body ?? {};
+
+    const nextSeverity = VALID_SEVERITIES.has(severity) ? severity : existing.severity;
+    const nextStatus = VALID_STATUSES.has(status) ? status : existing.status;
+    const nextAnalystId =
+      assignedAnalystId === null
+        ? null
+        : typeof assignedAnalystId === 'string' && assignedAnalystId
+        ? assignedAnalystId
+        : existing.assignedAnalystId;
+    const nextResolution =
+      typeof resolutionSummary === 'string'
+        ? resolutionSummary.trim() || null
+        : existing.resolutionSummary;
+
+    const [updated] = await db
+      .update(incidents)
+      .set({
+        assignedAnalystId: nextAnalystId,
+        severity: nextSeverity,
+        status: nextStatus,
+        resolutionSummary: nextResolution,
+        updatedAt: new Date(),
+      })
+      .where(eq(incidents.id, existing.id))
+      .returning();
+
+    const changes: string[] = [];
+    if (nextStatus !== existing.status) {
+      changes.push(`Status changed from ${existing.status} to ${nextStatus}`);
+    }
+    if (nextSeverity !== existing.severity) {
+      changes.push(`Severity updated to ${nextSeverity}`);
+    }
+    if (nextAnalystId !== existing.assignedAnalystId) {
+      if (nextAnalystId) {
+        const [analystRow] = await db
+          .select({ fullName: profiles.fullName })
+          .from(profiles)
+          .where(eq(profiles.id, nextAnalystId))
+          .limit(1);
+        changes.push(`Assigned to ${analystRow?.fullName ?? 'SOC Analyst'}`);
+      } else {
+        changes.push('Unassigned analyst');
+      }
+    }
+    if (nextResolution && nextResolution !== existing.resolutionSummary) {
+      changes.push(`Resolution recorded: ${nextResolution}`);
+    }
+
+    if (changes.length > 0) {
+      await db.insert(incidentUpdates).values({
+        incidentId: existing.id,
+        actorId: actor.id,
+        updateType:
+          nextStatus === 'Resolved' || nextStatus === 'Closed'
+            ? 'Resolution'
+            : 'Status Change',
+        message: `${changes.join('. ')}.`,
+        isInternalOnly: false,
+      });
+    }
+
+    res.json({ incident: updated });
+  } catch (error: unknown) {
+    console.error('SOC update incident error:', error);
+    res.status(500).json({ error: 'Failed to update incident.' });
+  }
+});
+
+// SOC: Publish Campus Security Advisory
+app.post('/api/soc/advisories', requireAuth, requireAnalystOrAdmin, async (req: AuthRequest, res) => {
+  try {
+    await ensureSeeded();
+    const { title, severity, summary, recommendedAction } = req.body ?? {};
+    if (
+      typeof title !== 'string' ||
+      title.trim().length < 5 ||
+      !VALID_SEVERITIES.has(severity) ||
+      typeof summary !== 'string' ||
+      summary.trim().length < 10 ||
+      typeof recommendedAction !== 'string' ||
+      recommendedAction.trim().length < 5
+    ) {
+      return res.status(400).json({
+        error: 'Provide title, severity, summary, and recommended action for the advisory.',
+      });
+    }
+
+    const [created] = await db
+      .insert(securityAdvisories)
+      .values({
+        title: title.trim(),
+        severity,
+        summary: summary.trim(),
+        recommendedAction: recommendedAction.trim(),
+      })
+      .returning();
+
+    res.status(201).json({ advisory: created });
+  } catch (error: unknown) {
+    console.error('Publish advisory error:', error);
+    res.status(500).json({ error: 'Failed to publish campus security advisory.' });
+  }
+});
+
+// Admin: User & Role Management
+app.get('/api/admin/users', requireAuth, requireAdmin, async (_req: AuthRequest, res) => {
+  try {
+    await ensureSeeded();
+    const rows = await db.select().from(profiles).orderBy(asc(profiles.fullName));
+    res.json({ users: rows.map(sanitizeProfile) });
+  } catch (error: unknown) {
+    console.error('Admin users fetch error:', error);
+    res.status(500).json({ error: 'Failed to fetch users.' });
+  }
+});
+
+app.patch('/api/admin/users/:id/role', requireAuth, requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const targetId = String(req.params.id);
+    const nextRole = req.body?.role;
+    if (!['reporter', 'analyst', 'admin'].includes(nextRole)) {
+      return res.status(400).json({ error: 'Invalid role selected.' });
+    }
+    if (targetId === req.profile!.id && nextRole !== 'admin') {
+      return res.status(400).json({ error: 'You cannot demote your own active admin session.' });
+    }
+
+    const [updated] = await db
+      .update(profiles)
+      .set({ role: nextRole })
+      .where(eq(profiles.id, targetId))
+      .returning();
+
+    if (!updated) {
+      return res.status(404).json({ error: 'User not found.' });
+    }
+
+    res.json({ user: sanitizeProfile(updated) });
+  } catch (error: unknown) {
+    console.error('Update user role error:', error);
+    res.status(500).json({ error: 'Failed to update user role.' });
+  }
+});
+
+// Analytics & Trends endpoint
+app.get('/api/analytics', requireAuth, async (_req: AuthRequest, res) => {
+  try {
+    await ensureSeeded();
+    const allIncidents = await db.select().from(incidents);
+
+    const countBy = (keyFn: (inc: typeof incidents.$inferSelect) => string) => {
+      const map = new Map<string, number>();
+      for (const inc of allIncidents) {
+        const k = keyFn(inc);
+        map.set(k, (map.get(k) ?? 0) + 1);
+      }
+      return Array.from(map.entries()).map(([name, count]) => ({ name, count }));
+    };
+
+    const resolvedCount = allIncidents.filter(
+      (i) => i.status === 'Resolved' || i.status === 'Closed'
+    ).length;
+
+    res.json({
+      totals: {
+        totalIncidents: allIncidents.length,
+        openIncidents: allIncidents.length - resolvedCount,
+        resolvedCount,
+        resolutionRate:
+          allIncidents.length > 0
+            ? Math.round((resolvedCount / allIncidents.length) * 100)
+            : 0,
+      },
+      byCategory: countBy((i) => i.category),
+      bySeverity: ['Critical', 'High', 'Medium', 'Low'].map((sev) => ({
+        name: sev,
+        count: allIncidents.filter((i) => i.severity === sev).length,
+      })),
+      byStatus: ['Submitted', 'Triaged', 'Investigating', 'Contained', 'Resolved', 'Closed'].map(
+        (st) => ({
+          name: st,
+          count: allIncidents.filter((i) => i.status === st).length,
+        })
+      ),
+      byLocation: countBy((i) => i.campusLocation),
+    });
+  } catch (error: unknown) {
+    console.error('Analytics fetch error:', error);
+    res.status(500).json({ error: 'Failed to load incident analytics.' });
   }
 });
 
@@ -738,7 +846,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`CyberGuard NG server listening on http://0.0.0.0:${PORT}`);
+    console.log(`FUD-CSIRT Portal listening on http://0.0.0.0:${PORT}`);
   });
 }
 

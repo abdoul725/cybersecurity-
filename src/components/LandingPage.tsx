@@ -1,164 +1,224 @@
 import React, { useEffect, useState } from 'react';
 import {
-  ShieldCheck,
   ShieldAlert,
-  Mail,
-  MessageSquare,
-  Smartphone,
-  ArrowRight,
-  Lock,
-  Link2,
-  CheckCircle2,
+  ShieldCheck,
   AlertTriangle,
+  Search,
+  ArrowRight,
+  Clock,
+  CheckCircle2,
+  Building2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import type { AppRoute } from '../types';
-
-interface PreviewScenario {
-  id: string;
-  channel: 'email' | 'sms' | 'whatsapp';
-  senderName: string;
-  senderAddressOrNumber: string;
-  subject: string | null;
-  body: string;
-  suspiciousLink: string | null;
-  difficulty: string;
-  isPhishing: boolean;
-  redFlags: string[];
-}
-
-interface PreviewModule {
-  id: string;
-  title: string;
-  category: string;
-  durationMins: number;
-}
+import type { AppRoute, IncidentStatus, SecurityAdvisory, SeverityLevel } from '../types';
 
 interface LandingPageProps {
   onNavigate: (route: AppRoute) => void;
 }
 
+interface LookupResult {
+  incident: {
+    trackingCode: string;
+    category: string;
+    severity: SeverityLevel;
+    status: IncidentStatus;
+    affectedSystem: string;
+    campusLocation: string;
+    createdAt: string;
+    updatedAt: string;
+  };
+  milestones: Array<{
+    id: string;
+    updateType: string;
+    message: string;
+    createdAt: string;
+  }>;
+}
+
+const STATUS_STEPS: IncidentStatus[] = [
+  'Submitted',
+  'Triaged',
+  'Investigating',
+  'Contained',
+  'Resolved',
+  'Closed',
+];
+
+function SeverityLabel({ severity }: { severity: SeverityLevel }) {
+  if (severity === 'Critical' || severity === 'High') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#EF4444]">
+        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+        <span>{severity}</span>
+      </span>
+    );
+  }
+  if (severity === 'Medium') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F59E0B]">
+        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+        <span>{severity}</span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#10B981]">
+      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+      <span>{severity}</span>
+    </span>
+  );
+}
+
 export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
-  const { profile, openAuthModal } = useAuth();
-  const [scenarios, setScenarios] = useState<PreviewScenario[]>([]);
-  const [modules, setModules] = useState<PreviewModule[]>([]);
-  const [activeIndex, setActiveIndex] = useState(0);
-  const [verdict, setVerdict] = useState<'phishing' | 'safe' | null>(null);
+  const { profile } = useAuth();
+  const [advisories, setAdvisories] = useState<SecurityAdvisory[]>([]);
+  const [summary, setSummary] = useState({
+    totalIncidents: 6,
+    openCount: 5,
+    resolvedCount: 1,
+    advisoryCount: 3,
+  });
+  const [trackingInput, setTrackingInput] = useState('FUD-INC-2026-001');
+  const [lookupResult, setLookupResult] = useState<LookupResult | null>(null);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const [lookupLoading, setLookupLoading] = useState(false);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
-  const [learnImgFailed, setLearnImgFailed] = useState(false);
 
   useEffect(() => {
-    fetch('/api/public/preview')
+    fetch('/api/public/landing')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data) {
-          setScenarios(data.previewScenarios ?? []);
-          setModules(data.modulesSummary ?? []);
+          setAdvisories(data.advisories ?? []);
+          if (data.summary) setSummary(data.summary);
         }
       })
       .catch(() => {});
   }, []);
 
-  const currentScenario = scenarios[activeIndex];
-
-  const handleStartAssessment = () => {
-    if (profile) {
-      onNavigate('simulator');
-    } else {
-      openAuthModal('register');
+  const runTrackingLookup = async (codeToLookup: string) => {
+    const clean = codeToLookup.trim().toUpperCase();
+    if (!clean) return;
+    setLookupLoading(true);
+    setLookupError(null);
+    setLookupResult(null);
+    try {
+      const res = await fetch(`/api/public/track/${encodeURIComponent(clean)}`);
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to find tracking code.');
+      }
+      setLookupResult(data);
+    } catch (err: unknown) {
+      setLookupError(err instanceof Error ? err.message : 'Lookup failed.');
+    } finally {
+      setLookupLoading(false);
     }
   };
 
+  const handleLookupSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    runTrackingLookup(trackingInput);
+  };
+
+  const handleReportCta = () => {
+    if (profile) {
+      onNavigate('report');
+    } else {
+      onNavigate('login');
+    }
+  };
+
+  const workspaceHomeRoute: AppRoute =
+    profile?.role === 'analyst' || profile?.role === 'admin' ? 'soc' : 'incidents';
+
   return (
     <div className="min-h-screen bg-[#0F172A] text-slate-100 flex flex-col">
-      {/* Strict 3-Zone Top Navigation Bar */}
+      {/* Strict 3-Zone Top Bar */}
       <header className="sticky top-0 z-40 bg-[#0F172A]/95 backdrop-blur-md border-b border-[#334155]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-line Brand Wordmark */}
           <a
             href="#top"
-            className="text-lg font-bold tracking-tight text-slate-50 whitespace-nowrap shrink-0 font-display"
+            className="text-lg font-bold tracking-tight text-slate-50 font-display whitespace-nowrap shrink-0"
           >
-            CyberGuard NG
+            FUD-CSIRT Portal
           </a>
 
-          {/* Zone 2: 4 single-line Navigation Links */}
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300">
             <a
-              href="#preview"
+              href="#advisories"
               className="hover:text-[#38BDF8] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
-              Live Preview
+              Advisories
             </a>
             <a
-              href="#curriculum"
+              href="#track"
               className="hover:text-[#38BDF8] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
-              Learning Hub
+              Track Status
             </a>
             <button
               type="button"
-              onClick={() => (profile ? onNavigate('tools') : openAuthModal('login'))}
+              onClick={() => onNavigate(profile ? 'analytics' : 'login')}
               className="hover:text-[#38BDF8] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
-              Toolkit
+              Analytics
             </button>
             <button
               type="button"
-              onClick={() => onNavigate(profile ? 'dashboard' : 'login')}
+              onClick={() => onNavigate(profile ? workspaceHomeRoute : 'login')}
               className="hover:text-[#38BDF8] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
-              {profile ? 'Dashboard' : 'Sign In'}
+              {profile ? 'Workspace' : 'Sign In'}
             </button>
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
           <div className="shrink-0">
             <button
               type="button"
-              onClick={handleStartAssessment}
+              onClick={handleReportCta}
               className="px-4 py-2 rounded-lg bg-[#38BDF8] text-[#0F172A] text-sm font-semibold hover:bg-[#7DD3FC] transition-colors whitespace-nowrap shrink-0"
             >
-              {profile ? 'Open Simulator' : 'Start Free Assessment'}
+              Report an Incident
             </button>
           </div>
         </div>
       </header>
 
       <main id="top" className="flex-1">
-        {/* Hero Split */}
+        {/* Institutional Hero Split */}
         <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 pb-10 lg:pt-16 lg:pb-14">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
             <div className="lg:col-span-6 flex flex-col justify-center">
-              <p className="text-sm font-medium text-[#38BDF8] mb-3">
-                Human-Centric Cyber Defense for Nigeria & Africa
-              </p>
+              <div className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-[#38BDF8] mb-3">
+                <Building2 className="w-4 h-4 shrink-0" />
+                <span>Federal University Dutse · ICT Directorate</span>
+              </div>
               <h1
                 className="font-display font-bold tracking-tight text-slate-50 leading-[1.12] mb-5 text-balance"
-                style={{ fontSize: 'clamp(2.25rem, 3.8vw, 3.35rem)' }}
+                style={{ fontSize: 'clamp(2.15rem, 3.6vw, 3.2rem)' }}
               >
-                Spot BVN scams, fake bank alerts, and WhatsApp hijackings before you click.
+                Federal University Dutse Cybersecurity Incident Response & Management System
               </h1>
               <p className="text-base sm:text-lg text-slate-300 leading-relaxed max-w-xl mb-8">
-                Practice with realistic Nigerian email, SMS, and WhatsApp threat simulations, earn your Cyber Resilience Score, and inspect suspicious links safely before sharing sensitive credentials.
+                A unified campus portal for FUD students, academic staff, and ICT security analysts to report phishing, compromised portal accounts, campus Wi-Fi anomalies, and malware—and coordinate rapid containment.
               </p>
 
               <div className="flex flex-wrap items-center gap-4">
                 <button
                   type="button"
-                  onClick={handleStartAssessment}
+                  onClick={handleReportCta}
                   className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-[#38BDF8] text-[#0F172A] font-semibold text-sm hover:bg-[#7DD3FC] transition-colors whitespace-nowrap shrink-0"
                 >
-                  <span>Start Free Assessment</span>
+                  <span>Report an Incident</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
-
                 <button
                   type="button"
-                  onClick={() => onNavigate(profile ? 'dashboard' : 'login')}
+                  onClick={() => onNavigate(profile ? workspaceHomeRoute : 'login')}
                   className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-[#1E293B] border border-[#334155] text-slate-100 font-medium text-sm hover:border-slate-500 transition-colors whitespace-nowrap shrink-0"
                 >
-                  <span>{profile ? 'Go to Dashboard' : 'Sign In / Demo Access'}</span>
+                  <span>{profile ? 'Open Dashboard' : 'Sign In / Demo Access'}</span>
                 </button>
               </div>
             </div>
@@ -167,8 +227,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
               <div className="h-full min-h-[280px] rounded-xl overflow-hidden bg-[#1E293B] border border-[#334155]">
                 {!heroImgFailed ? (
                   <img
-                    src="/src/assets/images/hero_cyber_shield_1796240210183.jpg"
-                    alt="Digital security shield protecting smartphone and laptop devices"
+                    src="/src/assets/images/hero_fud_csirt_1796244963858.jpg"
+                    alt="Federal University Dutse Security Operations Desk"
                     referrerPolicy="no-referrer"
                     onError={() => setHeroImgFailed(true)}
                     className="w-full h-full object-cover"
@@ -177,7 +237,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
                   <div className="w-full h-full min-h-[300px] flex flex-col items-center justify-center p-8 bg-gradient-to-br from-[#0F172A] to-[#1E293B]">
                     <ShieldCheck className="w-16 h-16 text-[#38BDF8] mb-4" />
                     <p className="text-sm font-medium text-slate-300">
-                      CyberGuard NG Threat Defense Workspace
+                      FUD-CSIRT Security Operations Center
                     </p>
                   </div>
                 )}
@@ -185,298 +245,239 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onNavigate }) => {
             </div>
           </div>
 
-          {/* Full-width 4-Column Metrics Strip below Hero Split */}
+          {/* 4-Column Institutional Metrics Strip */}
           <div className="mt-12 grid grid-cols-2 lg:grid-cols-4 border border-[#334155] rounded-xl bg-[#1E293B] divide-y lg:divide-y-0 lg:divide-x divide-[#334155]">
             <div className="p-6">
               <div className="font-mono-code text-2xl sm:text-3xl font-semibold text-slate-50 tabular-nums">
-                4 Modules
+                {summary.totalIncidents} Cases
               </div>
               <p className="text-sm text-slate-400 mt-1">
-                2FA, BVN/SIM swap, WhatsApp & public Wi-Fi defense
+                Tracked across Dutse campus & remote portals
               </p>
             </div>
             <div className="p-6">
-              <div className="font-mono-code text-2xl sm:text-3xl font-semibold text-[#38BDF8] tabular-nums">
-                8+ Scenarios
+              <div className="font-mono-code text-2xl sm:text-3xl font-semibold text-[#F59E0B] tabular-nums">
+                {summary.openCount} Active
               </div>
               <p className="text-sm text-slate-400 mt-1">
-                Simulated banking, NYSC, JAMB & courier lures
+                Under triage, investigation, or containment
               </p>
             </div>
             <div className="p-6">
               <div className="font-mono-code text-2xl sm:text-3xl font-semibold text-[#10B981] tabular-nums">
-                0–100 Score
+                {summary.resolvedCount} Resolved
               </div>
               <p className="text-sm text-slate-400 mt-1">
-                Live Cyber Resilience index & earned badges
+                Verified & closed by FUD ICT Directorate
               </p>
             </div>
             <div className="p-6">
-              <div className="font-mono-code text-2xl sm:text-3xl font-semibold text-slate-50 tabular-nums">
-                Zero Storage
+              <div className="font-mono-code text-2xl sm:text-3xl font-semibold text-[#38BDF8] tabular-nums">
+                {summary.advisoryCount} Advisories
               </div>
               <p className="text-sm text-slate-400 mt-1">
-                Client-side password entropy & URL analyzer
+                Active campus threat warnings published
               </p>
             </div>
           </div>
         </section>
 
-        {/* Live Interactive Threat Preview */}
-        <section id="preview" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 border-t border-[#334155]/70">
+        {/* Public Incident Status Lookup Widget */}
+        <section
+          id="track"
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 border-t border-[#334155]/70"
+        >
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            <div className="lg:col-span-5">
-              <p className="text-xs font-medium text-[#38BDF8] mb-2">Interactive Threat Sample</p>
-              <h2 className="text-2xl sm:text-3xl font-bold text-slate-50 tracking-tight mb-4 text-balance">
-                Test your instincts on a real-world Nigerian lure
+            <div className="lg:col-span-5 space-y-4">
+              <p className="text-xs font-medium text-[#38BDF8]">Public Incident Status Lookup</p>
+              <h2 className="text-2xl sm:text-3xl font-bold text-slate-50 tracking-tight text-balance">
+                Track a reported incident by tracking code
               </h2>
-              <p className="text-sm sm:text-base text-slate-300 leading-relaxed mb-6">
-                Cyber attackers mimic GTBank compliance desks, NYSC clearance portals, and WhatsApp contacts. Inspect the sender address and link below, then choose whether the message is safe or a scam.
+              <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
+                Enter any FUD tracking ID (for example <span className="font-mono-code text-[#38BDF8]">FUD-INC-2026-001</span>) to view non-sensitive response progress without exposing reporter details or internal analyst notes.
               </p>
 
-              {/* Channel Switcher Tabs */}
-              <div className="flex flex-wrap gap-2 mb-6">
-                {scenarios.map((s, idx) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveIndex(idx);
-                      setVerdict(null);
-                    }}
-                    className={`px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                      activeIndex === idx
-                        ? 'bg-[#38BDF8] text-[#0F172A] font-semibold'
-                        : 'bg-[#1E293B] border border-[#334155] text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    {s.channel.toUpperCase()} · {s.senderName}
-                  </button>
-                ))}
-              </div>
-
-              <div className="rounded-xl bg-[#1E293B] border border-[#334155] p-5">
-                <h3 className="text-sm font-semibold text-slate-100 mb-2">
-                  Why inspect before acting?
-                </h3>
-                <p className="text-sm text-slate-400 leading-relaxed">
-                  Full training in the simulator tracks your accuracy across Email, SMS, and WhatsApp, updates your resilience score (+5 / -5), and awards defense badges.
-                </p>
+              <div className="space-y-2">
+                <div className="text-xs text-slate-400">Sample Campus Tracking Codes:</div>
+                <div className="flex flex-wrap gap-2">
+                  {['FUD-INC-2026-001', 'FUD-INC-2026-002', 'FUD-INC-2026-005'].map((code) => (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => {
+                        setTrackingInput(code);
+                        runTrackingLookup(code);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#1E293B] border border-[#334155] hover:border-[#38BDF8] font-mono-code text-xs text-slate-200 transition-colors whitespace-nowrap"
+                    >
+                      {code}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
-            <div className="lg:col-span-7">
-              {currentScenario ? (
-                <div className="rounded-xl bg-[#1E293B] border border-[#334155] overflow-hidden">
-                  {/* Simulated Header */}
-                  <div className="px-5 py-4 bg-[#0F172A]/70 border-b border-[#334155] flex items-center justify-between gap-4">
-                    <div className="flex items-center gap-3 min-w-0">
-                      {currentScenario.channel === 'email' && (
-                        <Mail className="w-5 h-5 text-[#38BDF8] shrink-0" />
-                      )}
-                      {currentScenario.channel === 'whatsapp' && (
-                        <MessageSquare className="w-5 h-5 text-[#10B981] shrink-0" />
-                      )}
-                      {currentScenario.channel === 'sms' && (
-                        <Smartphone className="w-5 h-5 text-[#F59E0B] shrink-0" />
-                      )}
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-slate-100 truncate">
-                          {currentScenario.senderName}
-                        </div>
-                        <div className="text-xs font-mono-code text-slate-400 truncate">
-                          {currentScenario.senderAddressOrNumber}
-                        </div>
+            <div className="lg:col-span-7 rounded-xl bg-[#1E293B] border border-[#334155] p-6 space-y-5">
+              <form onSubmit={handleLookupSubmit} className="flex flex-col sm:flex-row gap-3">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={trackingInput}
+                    onChange={(e) => setTrackingInput(e.target.value)}
+                    placeholder="FUD-INC-2026-001"
+                    aria-label="Incident tracking code"
+                    className="w-full rounded-lg bg-[#0F172A] border border-[#334155] pl-10 pr-4 py-2.5 text-sm font-mono-code text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#38BDF8]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={lookupLoading}
+                  className="px-5 py-2.5 rounded-lg bg-[#38BDF8] text-[#0F172A] text-sm font-semibold hover:bg-[#7DD3FC] transition-colors disabled:opacity-60 whitespace-nowrap"
+                >
+                  {lookupLoading ? 'Checking...' : 'Check Status'}
+                </button>
+              </form>
+
+              {lookupError && (
+                <div className="rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/40 px-4 py-3 text-sm text-red-200">
+                  {lookupError}
+                </div>
+              )}
+
+              {lookupResult && (
+                <div className="space-y-5 pt-2 border-t border-[#334155]">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="font-mono-code text-base font-bold text-[#38BDF8]">
+                        {lookupResult.incident.trackingCode}
+                      </div>
+                      <div className="text-xs text-slate-400 mt-0.5">
+                        {lookupResult.incident.category} · {lookupResult.incident.affectedSystem}
                       </div>
                     </div>
-                    <div className="text-xs text-slate-400 whitespace-nowrap">
-                      {currentScenario.channel.toUpperCase()} · {currentScenario.difficulty}
+                    <div className="flex items-center gap-4">
+                      <SeverityLabel severity={lookupResult.incident.severity} />
+                      <span className="text-xs font-semibold text-slate-100">
+                        Status: {lookupResult.incident.status}
+                      </span>
                     </div>
                   </div>
 
-                  {/* Message Content */}
-                  <div className="p-6 space-y-4">
-                    {currentScenario.subject && (
-                      <div className="text-base font-semibold text-slate-50 border-b border-[#334155] pb-3">
-                        {currentScenario.subject}
-                      </div>
-                    )}
-                    <p className="text-sm text-slate-200 whitespace-pre-line leading-relaxed">
-                      {currentScenario.body}
-                    </p>
-
-                    {currentScenario.suspiciousLink && (
-                      <div className="rounded-lg bg-[#0F172A] border border-[#334155] p-3 flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Link2 className="w-4 h-4 text-[#38BDF8] shrink-0" />
-                          <span className="font-mono-code text-xs text-amber-300 truncate">
-                            {currentScenario.suspiciousLink}
-                          </span>
+                  {/* Visual Stage Progression */}
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                    {STATUS_STEPS.map((step, idx) => {
+                      const currentIdx = STATUS_STEPS.indexOf(lookupResult.incident.status);
+                      const reached = idx <= currentIdx;
+                      return (
+                        <div
+                          key={step}
+                          className={`rounded-lg px-2 py-2 text-center border text-xs font-medium ${
+                            reached
+                              ? 'bg-[#38BDF8]/15 border-[#38BDF8]/50 text-slate-100'
+                              : 'bg-[#0F172A] border-[#334155] text-slate-500'
+                          }`}
+                        >
+                          {step}
                         </div>
-                        <span className="text-xs text-slate-400 whitespace-nowrap">
-                          Preview Only
+                      );
+                    })}
+                  </div>
+
+                  {/* Public Milestones */}
+                  <div className="space-y-2.5">
+                    <div className="text-xs font-semibold text-slate-300">
+                      Public Response Log
+                    </div>
+                    {lookupResult.milestones.map((m) => (
+                      <div
+                        key={m.id}
+                        className="rounded-lg bg-[#0F172A] border border-[#334155] px-4 py-3 flex items-start justify-between gap-4"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-semibold text-[#38BDF8]">
+                            {m.updateType}
+                          </div>
+                          <p className="text-xs sm:text-sm text-slate-200">{m.message}</p>
+                        </div>
+                        <span className="font-mono-code text-xs text-slate-500 whitespace-nowrap shrink-0 tabular-nums">
+                          {new Date(m.createdAt).toLocaleDateString()}
                         </span>
                       </div>
-                    )}
-
-                    {/* Action Buttons */}
-                    <div className="pt-2 flex flex-wrap gap-3">
-                      <button
-                        type="button"
-                        onClick={() => setVerdict('phishing')}
-                        className="flex-1 min-w-[180px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#EF4444]/15 border border-[#EF4444]/60 text-red-300 text-sm font-semibold hover:bg-[#EF4444]/25 transition-colors whitespace-nowrap"
-                      >
-                        <ShieldAlert className="w-4 h-4" />
-                        <span>Report as Phishing / Scam</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setVerdict('safe')}
-                        className="flex-1 min-w-[160px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#10B981]/15 border border-[#10B981]/60 text-emerald-300 text-sm font-semibold hover:bg-[#10B981]/25 transition-colors whitespace-nowrap"
-                      >
-                        <ShieldCheck className="w-4 h-4" />
-                        <span>Mark as Safe</span>
-                      </button>
-                    </div>
-
-                    {/* Instant Interactive Feedback */}
-                    {verdict && (
-                      <div
-                        className={`mt-4 rounded-xl p-4 border ${
-                          (verdict === 'phishing') === currentScenario.isPhishing
-                            ? 'bg-[#10B981]/10 border-[#10B981]/50'
-                            : 'bg-[#EF4444]/10 border-[#EF4444]/50'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 mb-2">
-                          {(verdict === 'phishing') === currentScenario.isPhishing ? (
-                            <CheckCircle2 className="w-5 h-5 text-[#10B981] shrink-0" />
-                          ) : (
-                            <AlertTriangle className="w-5 h-5 text-[#EF4444] shrink-0" />
-                          )}
-                          <span className="text-sm font-semibold text-slate-50">
-                            {(verdict === 'phishing') === currentScenario.isPhishing
-                              ? 'Correct Assessment'
-                              : 'Missed Threat Indicator'}{' '}
-                            — This message is{' '}
-                            {currentScenario.isPhishing ? 'a Phishing / Scam attempt' : 'Legitimate & Safe'}
-                          </span>
-                        </div>
-                        <ul className="space-y-1.5 text-xs sm:text-sm text-slate-300 list-disc pl-5">
-                          {currentScenario.redFlags.map((flag, idx) => (
-                            <li key={idx}>{flag}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
+                    ))}
                   </div>
-                </div>
-              ) : (
-                <div className="rounded-xl bg-[#1E293B] border border-[#334155] p-8 text-sm text-slate-400">
-                  Loading threat preview...
                 </div>
               )}
             </div>
           </div>
         </section>
 
-        {/* Curriculum & Toolkit Bento */}
-        <section id="curriculum" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 border-t border-[#334155]/70">
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10">
+        {/* Campus Security Advisories */}
+        <section
+          id="advisories"
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 border-t border-[#334155]/70"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
             <div>
-              <p className="text-xs font-medium text-[#38BDF8] mb-2">Structured Micro-Learning</p>
-              <h2 className="text-2xl sm:text-3xl font-bold text-slate-50 tracking-tight text-balance">
-                Four focused modules built for real daily threats
+              <p className="text-xs font-medium text-[#38BDF8] mb-2">
+                Active Campus Security Advisories
+              </p>
+              <h2 className="text-2xl sm:text-3xl font-bold text-slate-50 tracking-tight">
+                Current threat alerts from FUD ICT Directorate
               </h2>
             </div>
             <button
               type="button"
-              onClick={handleStartAssessment}
-              className="inline-flex items-center gap-2 text-sm font-semibold text-[#38BDF8] hover:underline underline-offset-4 whitespace-nowrap shrink-0"
+              onClick={handleReportCta}
+              className="inline-flex items-center gap-2 text-sm font-semibold text-[#38BDF8] hover:underline whitespace-nowrap shrink-0"
             >
-              <span>Explore full curriculum</span>
+              <span>Report related sighting</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-            <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {(modules.length > 0
-                ? modules
-                : [
-                    { id: '1', title: 'Password Hygiene & 2FA', category: 'Authentication', durationMins: 6 },
-                    { id: '2', title: 'Mobile Banking & BVN/SIM Swap Protection', category: 'Financial Security', durationMins: 8 },
-                    { id: '3', title: 'WhatsApp & Social Engineering Defense', category: 'Messaging & Social', durationMins: 7 },
-                    { id: '4', title: 'Safe Public Wi-Fi & Device Security', category: 'Device & Network', durationMins: 5 },
-                  ]
-              ).map((mod, idx) => (
-                <div
-                  key={mod.id}
-                  className="rounded-xl bg-[#1E293B] border border-[#334155] p-5 flex flex-col justify-between"
-                >
-                  <div>
-                    <div className="text-xs text-slate-400 mb-2">
-                      0{idx + 1}. {mod.category} · <span className="tabular-nums">{mod.durationMins} min</span>
-                    </div>
-                    <h3 className="text-base font-semibold text-slate-50 leading-snug">
-                      {mod.title}
-                    </h3>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            {advisories.map((adv) => (
+              <article
+                key={adv.id}
+                className="rounded-xl bg-[#1E293B] border border-[#334155] p-6 flex flex-col justify-between space-y-4"
+              >
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <SeverityLabel severity={adv.severity} />
+                    <span className="inline-flex items-center gap-1 text-xs text-slate-400 font-mono-code tabular-nums">
+                      <Clock className="w-3.5 h-3.5" />
+                      {new Date(adv.publishedAt).toLocaleDateString()}
+                    </span>
                   </div>
-                  <div className="mt-4 pt-3 border-t border-[#334155] flex items-center justify-between text-xs text-slate-400">
-                    <span>Lesson + 3-Question Quiz</span>
-                    <Lock className="w-3.5 h-3.5 text-[#38BDF8]" />
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="lg:col-span-5 rounded-xl overflow-hidden bg-[#1E293B] border border-[#334155] flex flex-col">
-              <div className="h-56 sm:h-64 overflow-hidden bg-[#0F172A]">
-                {!learnImgFailed ? (
-                  <img
-                    src="/src/assets/images/learn_mobile_banking_1796240209289.jpg"
-                    alt="Smartphone secured on dark slate desk"
-                    referrerPolicy="no-referrer"
-                    onError={() => setLearnImgFailed(true)}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center">
-                    <Smartphone className="w-12 h-12 text-[#38BDF8]" />
-                  </div>
-                )}
-              </div>
-              <div className="p-6 flex-1 flex flex-col justify-between">
-                <div>
-                  <h3 className="text-lg font-semibold text-slate-50 mb-2">
-                    Built-in Password & Link Inspector Toolkit
+                  <h3 className="text-base font-semibold text-slate-50 leading-snug">
+                    {adv.title}
                   </h3>
-                  <p className="text-sm text-slate-300 leading-relaxed">
-                    Check password crack time client-side with zero server transmission, and dissect lookalike domains (`gtbank-bvn-verify.com`, raw IP links, and URL shorteners) before opening any link.
+                  <p className="text-sm text-slate-300 leading-relaxed">{adv.summary}</p>
+                </div>
+
+                <div className="pt-4 border-t border-[#334155]">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#10B981] mb-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Recommended Action</span>
+                  </div>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    {adv.recommendedAction}
                   </p>
                 </div>
-                <div className="mt-5">
-                  <button
-                    type="button"
-                    onClick={() => (profile ? onNavigate('tools') : openAuthModal('login'))}
-                    className="inline-flex items-center gap-2 text-sm font-semibold text-[#38BDF8] hover:underline underline-offset-4"
-                  >
-                    <span>Open Security Toolkit</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            </div>
+              </article>
+            ))}
           </div>
         </section>
       </main>
 
-      {/* Quiet Footer */}
       <footer className="border-t border-[#334155] bg-[#0F172A]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
-          <div className="font-semibold text-slate-200">CyberGuard NG</div>
-          <div>Tailored cybersecurity training for Nigerian & African digital banking and messaging safety.</div>
-          <div>© 2026 CyberGuard NG</div>
+          <div className="font-semibold text-slate-200">FUD-CSIRT Portal</div>
+          <div>
+            Federal University Dutse Computer Security Incident Response & Management System
+          </div>
+          <div>© 2026 FUD ICT Directorate</div>
         </div>
       </footer>
     </div>

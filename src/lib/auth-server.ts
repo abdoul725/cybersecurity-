@@ -37,18 +37,18 @@ export function signSessionToken(profileId: string, role: string): string {
   const payload: SessionPayload = {
     profileId,
     role,
-    exp: Date.now() + 1000 * 60 * 60 * 24 * 7, // 7 days
+    exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
   };
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto
     .createHmac('sha256', getSessionSecret())
     .update(encoded)
     .digest('base64url');
-  return `cg.${encoded}.${sig}`;
+  return `fud.${encoded}.${sig}`;
 }
 
 export function verifySessionToken(token: string): SessionPayload | null {
-  if (!token.startsWith('cg.')) return null;
+  if (!token.startsWith('fud.')) return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [, encoded, sig] = parts;
@@ -79,9 +79,10 @@ export interface SafeProfile {
   uid: string | null;
   email: string;
   fullName: string;
-  role: string;
-  cyberScore: number;
-  badges: string[];
+  role: 'reporter' | 'analyst' | 'admin' | string;
+  affiliation: string;
+  departmentOrFaculty: string;
+  staffOrRegNo: string | null;
   isDemo: boolean;
   createdAt: Date;
 }
@@ -93,8 +94,9 @@ export function sanitizeProfile(row: typeof profiles.$inferSelect): SafeProfile 
     email: row.email,
     fullName: row.fullName,
     role: row.role,
-    cyberScore: row.cyberScore,
-    badges: row.badges ?? [],
+    affiliation: row.affiliation,
+    departmentOrFaculty: row.departmentOrFaculty,
+    staffOrRegNo: row.staffOrRegNo,
     isDemo: row.isDemo,
     createdAt: row.createdAt,
   };
@@ -154,9 +156,12 @@ export async function upsertFirebaseProfile(
       uid,
       email: normalizedEmail,
       fullName: displayName,
-      role: isDefaultAdmin ? 'admin' : 'user',
-      cyberScore: 50,
-      badges: [],
+      role: isDefaultAdmin ? 'admin' : 'reporter',
+      affiliation: isDefaultAdmin ? 'ICT / CSIRT' : 'Student',
+      departmentOrFaculty: isDefaultAdmin
+        ? 'ICT Directorate'
+        : 'Faculty of Computing and Information Technology',
+      staffOrRegNo: null,
       isDemo: false,
     })
     .onConflictDoUpdate({
@@ -178,8 +183,7 @@ async function resolveProfileFromAuthHeader(authHeader?: string): Promise<SafePr
   const token = authHeader.slice('Bearer '.length).trim();
   if (!token) return null;
 
-  // 1. Check CyberGuard HMAC session token
-  if (token.startsWith('cg.')) {
+  if (token.startsWith('fud.')) {
     const payload = verifySessionToken(token);
     if (!payload) return null;
     const rows = await db
@@ -190,7 +194,6 @@ async function resolveProfileFromAuthHeader(authHeader?: string): Promise<SafePr
     return rows[0] ? sanitizeProfile(rows[0]) : null;
   }
 
-  // 2. Otherwise verify Firebase ID token
   try {
     const decoded = await adminAuth.verifyIdToken(token);
     const email = decoded.email || `${decoded.uid}@firebase.local`;
@@ -226,12 +229,22 @@ export const requireAuth = async (req: AuthRequest, res: Response, next: NextFun
   }
 };
 
+export const requireAnalystOrAdmin = (req: AuthRequest, res: Response, next: NextFunction) => {
+  if (!req.profile) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+  if (req.profile.role !== 'analyst' && req.profile.role !== 'admin') {
+    return res.status(403).json({ error: 'Forbidden: SOC Analyst or Admin role required.' });
+  }
+  next();
+};
+
 export const requireAdmin = (req: AuthRequest, res: Response, next: NextFunction) => {
   if (!req.profile) {
     return res.status(401).json({ error: 'Unauthorized' });
   }
   if (req.profile.role !== 'admin') {
-    return res.status(403).json({ error: 'Forbidden: Admin access required.' });
+    return res.status(403).json({ error: 'Forbidden: Administrator role required.' });
   }
   next();
 };

@@ -5,48 +5,50 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { AuthModal } from './components/AuthModal';
 import { LandingPage } from './components/LandingPage';
-import { AppShell } from './components/AppShell';
-import { DashboardPage } from './components/DashboardPage';
-import { SimulatorPage } from './components/SimulatorPage';
-import { LearnPage } from './components/LearnPage';
-import { ToolkitPage } from './components/ToolkitPage';
-import { AdminPage } from './components/AdminPage';
 import { LoginPage } from './components/LoginPage';
+import { AppShell } from './components/AppShell';
+import { ReportIncidentPage } from './components/ReportIncidentPage';
+import { IncidentsListPage } from './components/IncidentsListPage';
+import { IncidentDetailPage } from './components/IncidentDetailPage';
+import { SocWorkbenchPage } from './components/SocWorkbenchPage';
+import { AnalyticsPage } from './components/AnalyticsPage';
 import type { AppRoute } from './types';
 
-function routeFromPath(pathname: string): AppRoute {
+function parseLocation(pathname: string): { route: AppRoute; incidentId: string | null } {
   const clean = pathname.replace(/\/+$/, '') || '/';
-  switch (clean) {
-    case '/login':
-      return 'login';
-    case '/dashboard':
-      return 'dashboard';
-    case '/simulator':
-      return 'simulator';
-    case '/learn':
-      return 'learn';
-    case '/tools':
-      return 'tools';
-    case '/admin':
-      return 'admin';
-    default:
-      return 'landing';
+  if (clean === '/login') return { route: 'login', incidentId: null };
+  if (clean === '/report') return { route: 'report', incidentId: null };
+  if (clean === '/incidents') return { route: 'incidents', incidentId: null };
+  if (clean.startsWith('/incidents/')) {
+    const id = decodeURIComponent(clean.slice('/incidents/'.length)).trim();
+    if (id) return { route: 'incident-detail', incidentId: id };
+    return { route: 'incidents', incidentId: null };
   }
+  if (clean === '/soc') return { route: 'soc', incidentId: null };
+  if (clean === '/analytics') return { route: 'analytics', incidentId: null };
+  return { route: 'landing', incidentId: null };
 }
 
-function pathFromRoute(route: AppRoute): string {
-  return route === 'landing' ? '/' : `/${route}`;
+function buildPath(route: AppRoute, incidentId: string | null): string {
+  if (route === 'landing') return '/';
+  if (route === 'incident-detail' && incidentId) {
+    return `/incidents/${encodeURIComponent(incidentId)}`;
+  }
+  if (route === 'incident-detail') return '/incidents';
+  return `/${route}`;
 }
 
 const AppRouter: React.FC = () => {
-  const { profile, loading, openAuthModal } = useAuth();
-  const [route, setRoute] = useState<AppRoute>(() => routeFromPath(window.location.pathname));
+  const { profile, loading } = useAuth();
+  const initial = parseLocation(window.location.pathname);
+  const [route, setRoute] = useState<AppRoute>(initial.route);
+  const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(initial.incidentId);
 
-  const navigate = useCallback((nextRoute: AppRoute) => {
+  const navigate = useCallback((nextRoute: AppRoute, incidentId: string | null = null) => {
     setRoute(nextRoute);
-    const targetPath = pathFromRoute(nextRoute);
+    setSelectedIncidentId(incidentId);
+    const targetPath = buildPath(nextRoute, incidentId);
     if (window.location.pathname !== targetPath) {
       window.history.pushState({}, '', targetPath);
     }
@@ -55,39 +57,37 @@ const AppRouter: React.FC = () => {
 
   useEffect(() => {
     const onPopState = () => {
-      setRoute(routeFromPath(window.location.pathname));
+      const parsed = parseLocation(window.location.pathname);
+      setRoute(parsed.route);
+      setSelectedIncidentId(parsed.incidentId);
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   const handleProtectedNavigate = useCallback(
-    (target: AppRoute) => {
-      if (target !== 'landing' && target !== 'login' && !profile) {
-        openAuthModal('login');
+    (target: AppRoute, incidentId: string | null = null) => {
+      if (target !== 'landing' && target !== 'login' && !profile && !loading) {
+        navigate('login');
         return;
       }
-      navigate(target);
+      navigate(target, incidentId);
     },
-    [profile, navigate, openAuthModal]
+    [profile, loading, navigate]
   );
 
-  const handleAuthSuccess = useCallback(
-    (role: string) => {
-      if (role === 'admin') {
-        navigate('admin');
-      } else if (route === 'landing') {
-        navigate('dashboard');
-      }
+  const openIncident = useCallback(
+    (id: string) => {
+      handleProtectedNavigate('incident-detail', id);
     },
-    [navigate, route]
+    [handleProtectedNavigate]
   );
 
   const renderWorkspaceContent = () => {
     if (loading) {
       return (
         <div className="rounded-xl bg-[#1E293B] border border-[#334155] p-8 text-sm text-slate-400">
-          Restoring session...
+          Restoring FUD-CSIRT session...
         </div>
       );
     }
@@ -95,17 +95,17 @@ const AppRouter: React.FC = () => {
     if (!profile) {
       return (
         <div className="rounded-xl bg-[#1E293B] border border-[#334155] p-8 text-center space-y-4">
-          <h2 className="text-xl font-bold text-slate-50">Sign in required</h2>
+          <h2 className="text-xl font-bold text-slate-50">Authentication Required</h2>
           <p className="text-sm text-slate-400 max-w-md mx-auto">
-            Sign in with your email, Google account, or quick demo credentials to track your Cyber Resilience Score.
+            Sign in with your Federal University Dutse account or one of the demo accounts to report and track security incidents.
           </p>
           <div className="flex items-center justify-center gap-3">
             <button
               type="button"
-              onClick={() => openAuthModal('login')}
-              className="px-4 py-2 rounded-lg bg-[#38BDF8] text-[#0F172A] text-sm font-semibold"
+              onClick={() => navigate('login')}
+              className="px-4 py-2 rounded-lg bg-[#38BDF8] text-[#0F172A] text-sm font-semibold hover:bg-[#7DD3FC]"
             >
-              Sign In
+              Go to Sign In
             </button>
             <button
               type="button"
@@ -119,53 +119,68 @@ const AppRouter: React.FC = () => {
       );
     }
 
-    if (route === 'admin') {
-      if (profile.role !== 'admin') {
+    if (route === 'soc') {
+      if (profile.role !== 'analyst' && profile.role !== 'admin') {
         return (
           <div className="rounded-xl bg-[#1E293B] border border-[#EF4444]/40 p-8 text-center space-y-4">
-            <h2 className="text-xl font-bold text-slate-50">Administrator Access Required</h2>
+            <h2 className="text-xl font-bold text-slate-50">SOC / CSIRT Clearance Required</h2>
             <p className="text-sm text-slate-400 max-w-md mx-auto">
-              This section is restricted to accounts with the admin role. Use the Demo Admin button on the sign-in dialog to explore analytics.
+              This workbench is restricted to FUD ICT / CSIRT Analysts and Administrators. Use a Demo Analyst or Demo Admin login to inspect triage tools.
             </p>
             <button
               type="button"
-              onClick={() => navigate('dashboard')}
+              onClick={() => navigate('incidents')}
               className="px-4 py-2 rounded-lg bg-[#38BDF8] text-[#0F172A] text-sm font-semibold"
             >
-              Return to Dashboard
+              Return to My Incidents
             </button>
           </div>
         );
       }
-      return <AdminPage />;
+      return <SocWorkbenchPage onOpenIncident={openIncident} />;
+    }
+
+    if (route === 'incident-detail' && selectedIncidentId) {
+      return (
+        <IncidentDetailPage
+          incidentId={selectedIncidentId}
+          onBack={() =>
+            navigate(
+              profile.role === 'analyst' || profile.role === 'admin' ? 'soc' : 'incidents'
+            )
+          }
+        />
+      );
     }
 
     switch (route) {
-      case 'simulator':
-        return <SimulatorPage />;
-      case 'learn':
-        return <LearnPage />;
-      case 'tools':
-        return <ToolkitPage />;
-      case 'dashboard':
+      case 'report':
+        return <ReportIncidentPage onViewIncident={openIncident} />;
+      case 'analytics':
+        return <AnalyticsPage />;
+      case 'incidents':
       default:
-        return <DashboardPage onNavigate={handleProtectedNavigate} />;
+        return (
+          <IncidentsListPage
+            onSelectIncident={openIncident}
+            onReportNew={() => handleProtectedNavigate('report')}
+          />
+        );
     }
   };
 
+  if (route === 'landing') {
+    return <LandingPage onNavigate={(target) => handleProtectedNavigate(target)} />;
+  }
+
+  if (route === 'login') {
+    return <LoginPage onNavigate={(target) => navigate(target)} />;
+  }
+
   return (
-    <>
-      {route === 'landing' ? (
-        <LandingPage onNavigate={handleProtectedNavigate} />
-      ) : route === 'login' ? (
-        <LoginPage onNavigate={navigate} />
-      ) : (
-        <AppShell activeRoute={route} onNavigate={handleProtectedNavigate}>
-          {renderWorkspaceContent()}
-        </AppShell>
-      )}
-      <AuthModal onSuccessNavigate={handleAuthSuccess} />
-    </>
+    <AppShell activeRoute={route} onNavigate={(target) => handleProtectedNavigate(target)}>
+      {renderWorkspaceContent()}
+    </AppShell>
   );
 };
 

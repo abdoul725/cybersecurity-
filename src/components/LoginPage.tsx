@@ -7,6 +7,7 @@ import {
   User,
   ArrowRight,
   ArrowLeft,
+  Building2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import type { AppRoute } from '../types';
@@ -22,20 +23,34 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [affiliation, setAffiliation] = useState('Student');
+  const [departmentOrFaculty, setDepartmentOrFaculty] = useState(
+    'Faculty of Computing and Information Technology'
+  );
+  const [staffOrRegNo, setStaffOrRegNo] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const routeForRole = (role: string): AppRoute =>
+    role === 'analyst' || role === 'admin' ? 'soc' : 'incidents';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
     try {
-      if (mode === 'login') {
-        await loginWithEmail(email, password);
-      } else {
-        await registerWithEmail(fullName, email, password);
-      }
-      onNavigate('dashboard');
+      const user =
+        mode === 'login'
+          ? await loginWithEmail(email, password)
+          : await registerWithEmail({
+              fullName,
+              email,
+              password,
+              affiliation,
+              departmentOrFaculty,
+              staffOrRegNo,
+            });
+      onNavigate(routeForRole(user.role));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Authentication failed.');
     } finally {
@@ -47,8 +62,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
     setError(null);
     setSubmitting(true);
     try {
-      await loginWithGoogle();
-      onNavigate('dashboard');
+      const user = await loginWithGoogle();
+      onNavigate(routeForRole(user.role));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Google sign-in was cancelled or failed.');
     } finally {
@@ -56,19 +71,21 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
     }
   };
 
-  const handleDemoLogin = async (role: 'user' | 'admin') => {
+  const handleDemoLogin = async (role: 'reporter' | 'analyst' | 'admin') => {
     setError(null);
     setMode('login');
     setEmail(
       role === 'admin'
-        ? 'admin.defense@demo.cyberguard.ng'
-        : 'tunde.adebayo@demo.cyberguard.ng'
+        ? 'ibrahim.kazaure@fud.edu.ng'
+        : role === 'analyst'
+        ? 'aisha.sani@fud.edu.ng'
+        : 'musa.garba@fud.edu.ng'
     );
     setPassword('••••••••••••');
     setSubmitting(true);
     try {
-      await loginDemo(role);
-      onNavigate(role === 'admin' ? 'admin' : 'dashboard');
+      const user = await loginDemo(role);
+      onNavigate(routeForRole(user.role));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Demo login failed.');
     } finally {
@@ -78,7 +95,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
 
   return (
     <div className="min-h-screen bg-[#0F172A] text-slate-100 flex flex-col">
-      {/* Top Bar */}
       <header className="border-b border-[#334155] bg-[#0F172A]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
           <button
@@ -86,7 +102,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
             onClick={() => onNavigate('landing')}
             className="text-lg font-bold tracking-tight text-slate-50 font-display whitespace-nowrap"
           >
-            CyberGuard NG
+            FUD-CSIRT Portal
           </button>
 
           <button
@@ -101,17 +117,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
       </header>
 
       <main className="flex-1 flex items-center justify-center px-4 py-10">
-        <div className="w-full max-w-md rounded-xl bg-[#1E293B] border border-[#334155] p-6 sm:p-8">
+        <div className="w-full max-w-lg rounded-xl bg-[#1E293B] border border-[#334155] p-6 sm:p-8">
           <div className="mb-6">
+            <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#38BDF8] mb-2">
+              <Building2 className="w-3.5 h-3.5" />
+              <span>Federal University Dutse</span>
+            </div>
             <h1 className="text-2xl font-bold text-slate-50 tracking-tight">
-              {mode === 'login' ? 'Sign in to CyberGuard NG' : 'Create your CyberGuard account'}
+              {mode === 'login' ? 'Sign in to FUD-CSIRT Portal' : 'Register FUD Reporter Account'}
             </h1>
             <p className="text-sm text-slate-400 mt-1">
-              Access your phishing simulator, defense modules, and Cyber Resilience Score.
+              Submit campus cybersecurity incidents, track updates, or access the ICT SOC workbench.
             </p>
           </div>
 
-          {/* Segmented Switch */}
           <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#0F172A] border border-[#334155] mb-6">
             <button
               type="button"
@@ -144,7 +163,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
           </div>
 
           {error && (
-            <div className="mb-4 flex items-start gap-2.5 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/40 px-3.5 py-2.5 text-sm text-[#FCA5A5]">
+            <div className="mb-4 flex items-start gap-2.5 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/40 px-3.5 py-2.5 text-sm text-red-200">
               <ShieldAlert className="w-4 h-4 text-[#EF4444] shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
@@ -152,28 +171,89 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
 
           <form onSubmit={handleSubmit} className="space-y-4">
             {mode === 'register' && (
-              <div>
-                <label htmlFor="login-fullname" className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Full Name
-                </label>
-                <div className="relative">
-                  <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    id="login-fullname"
-                    type="text"
-                    required
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Adaobi Nwosu"
-                    className="w-full rounded-lg bg-[#0F172A] border border-[#334155] pl-9 pr-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#38BDF8]"
-                  />
+              <>
+                <div>
+                  <label htmlFor="reg-name" className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Full Name
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      id="reg-name"
+                      type="text"
+                      required
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Sadiq Abubakar"
+                      className="w-full rounded-lg bg-[#0F172A] border border-[#334155] pl-9 pr-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#38BDF8]"
+                    />
+                  </div>
                 </div>
-              </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="reg-affiliation" className="block text-xs font-medium text-slate-300 mb-1.5">
+                      Affiliation
+                    </label>
+                    <select
+                      id="reg-affiliation"
+                      value={affiliation}
+                      onChange={(e) => setAffiliation(e.target.value)}
+                      className="w-full rounded-lg bg-[#0F172A] border border-[#334155] px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-[#38BDF8]"
+                    >
+                      <option value="Student">Student</option>
+                      <option value="Academic Staff">Academic Staff</option>
+                      <option value="Non-Teaching Staff">Non-Teaching Staff</option>
+                      <option value="ICT / CSIRT">ICT / CSIRT</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="reg-id" className="block text-xs font-medium text-slate-300 mb-1.5">
+                      Matric / Staff No. (optional)
+                    </label>
+                    <input
+                      id="reg-id"
+                      type="text"
+                      value={staffOrRegNo}
+                      onChange={(e) => setStaffOrRegNo(e.target.value)}
+                      placeholder="FUD/CSC/22/1045"
+                      className="w-full rounded-lg bg-[#0F172A] border border-[#334155] px-3 py-2.5 text-sm font-mono-code text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#38BDF8]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="reg-dept" className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Department or Faculty
+                  </label>
+                  <select
+                    id="reg-dept"
+                    value={departmentOrFaculty}
+                    onChange={(e) => setDepartmentOrFaculty(e.target.value)}
+                    className="w-full rounded-lg bg-[#0F172A] border border-[#334155] px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-[#38BDF8]"
+                  >
+                    <option value="Faculty of Computing and Information Technology">
+                      Faculty of Computing and Information Technology
+                    </option>
+                    <option value="Faculty of Science">Faculty of Science</option>
+                    <option value="Faculty of Arts and Social Sciences">
+                      Faculty of Arts and Social Sciences
+                    </option>
+                    <option value="Faculty of Agriculture">Faculty of Agriculture</option>
+                    <option value="College of Medicine and Allied Medical Sciences">
+                      College of Medicine and Allied Medical Sciences
+                    </option>
+                    <option value="ICT Directorate">ICT Directorate</option>
+                    <option value="Registry">Registry</option>
+                    <option value="University Library">University Library</option>
+                  </select>
+                </div>
+              </>
             )}
 
             <div>
               <label htmlFor="login-email" className="block text-xs font-medium text-slate-300 mb-1.5">
-                Email Address
+                University / Personal Email
               </label>
               <div className="relative">
                 <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -183,7 +263,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@organization.ng"
+                  placeholder="name@fud.edu.ng"
                   className="w-full rounded-lg bg-[#0F172A] border border-[#334155] pl-9 pr-3 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#38BDF8]"
                 />
               </div>
@@ -213,7 +293,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
               disabled={submitting}
               className="w-full flex items-center justify-center gap-2 rounded-lg bg-[#38BDF8] text-[#0F172A] font-semibold text-sm py-2.5 px-4 hover:bg-[#7DD3FC] transition-colors disabled:opacity-60 whitespace-nowrap"
             >
-              <span>{submitting ? 'Signing in...' : mode === 'login' ? 'Sign In' : 'Create Account'}</span>
+              <span>{submitting ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Create Account'}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </form>
@@ -234,27 +314,35 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate }) => {
             <span>Sign in with Google</span>
           </button>
 
-          {/* Subtle One-Click Demo Quick-Fill Login Buttons */}
+          {/* One-Click Demo Role Switcher for Presentation */}
           <div className="mt-6 pt-5 border-t border-[#334155]">
             <p className="text-xs text-slate-400 mb-3">
-              Demo Presentation Access
+              One-Click Demo Role Switcher (Presentation Mode)
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 disabled={submitting}
-                onClick={() => handleDemoLogin('user')}
-                className="py-2 px-3 rounded-lg bg-[#0F172A]/70 border border-[#334155] hover:border-[#38BDF8] text-xs font-medium text-slate-300 hover:text-slate-100 transition-colors whitespace-nowrap"
+                onClick={() => handleDemoLogin('reporter')}
+                className="flex-1 min-w-[140px] py-2.5 px-3 rounded-lg bg-[#0F172A]/80 border border-[#334155] hover:border-[#38BDF8] text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
               >
-                Login as Demo Student
+                Demo Student Reporter
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => handleDemoLogin('analyst')}
+                className="flex-1 min-w-[140px] py-2.5 px-3 rounded-lg bg-[#0F172A]/80 border border-[#334155] hover:border-[#10B981] text-xs font-medium text-emerald-300 transition-colors whitespace-nowrap"
+              >
+                Demo CSIRT Analyst
               </button>
               <button
                 type="button"
                 disabled={submitting}
                 onClick={() => handleDemoLogin('admin')}
-                className="py-2 px-3 rounded-lg bg-[#0F172A]/70 border border-[#334155] hover:border-[#F59E0B]/70 text-xs font-medium text-slate-300 hover:text-amber-300 transition-colors whitespace-nowrap"
+                className="flex-1 min-w-[140px] py-2.5 px-3 rounded-lg bg-[#0F172A]/80 border border-[#334155] hover:border-[#F59E0B] text-xs font-medium text-amber-300 transition-colors whitespace-nowrap"
               >
-                Login as Demo Admin
+                Demo ICT Admin
               </button>
             </div>
           </div>

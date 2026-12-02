@@ -1,9 +1,8 @@
 import React, { useState } from 'react';
 import {
-  LayoutDashboard,
-  ShieldAlert,
-  BookOpen,
-  Wrench,
+  FilePlus2,
+  FolderKanban,
+  Shield,
   BarChart3,
   LogOut,
   Menu,
@@ -22,24 +21,44 @@ interface AppShellProps {
 const ROUTE_TITLES: Record<AppRoute, string> = {
   landing: 'Overview',
   login: 'Sign In',
-  dashboard: 'Workspace / Dashboard',
-  simulator: 'Workspace / Phishing Simulator',
-  learn: 'Workspace / Learning Hub',
-  tools: 'Workspace / Security Toolkit',
-  admin: 'Admin / Analytics & Content',
+  report: 'Workspace / Report Incident',
+  incidents: 'Workspace / Incidents',
+  'incident-detail': 'Workspace / Incident Timeline',
+  soc: 'SOC / Analyst & Admin Workbench',
+  analytics: 'Workspace / Analytics & Trends',
 };
 
 export const AppShell: React.FC<AppShellProps> = ({ activeRoute, onNavigate, children }) => {
   const { profile, logout } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const navItems: Array<{ route: AppRoute; label: string; icon: React.ReactNode; adminOnly?: boolean }> = [
-    { route: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4 shrink-0" /> },
-    { route: 'simulator', label: 'Phishing Simulator', icon: <ShieldAlert className="w-4 h-4 shrink-0" /> },
-    { route: 'learn', label: 'Learning Hub', icon: <BookOpen className="w-4 h-4 shrink-0" /> },
-    { route: 'tools', label: 'Security Toolkit', icon: <Wrench className="w-4 h-4 shrink-0" /> },
-    { route: 'admin', label: 'Admin Analytics', icon: <BarChart3 className="w-4 h-4 shrink-0" />, adminOnly: true },
+  const isSoc = profile?.role === 'analyst' || profile?.role === 'admin';
+
+  const navItems: Array<{ route: AppRoute; label: string; icon: React.ReactNode; socOnly?: boolean }> = [
+    {
+      route: 'incidents',
+      label: isSoc ? 'All Incidents' : 'My Incidents',
+      icon: <FolderKanban className="w-4 h-4 shrink-0" />,
+    },
+    {
+      route: 'report',
+      label: 'Report Incident',
+      icon: <FilePlus2 className="w-4 h-4 shrink-0" />,
+    },
+    {
+      route: 'soc',
+      label: 'SOC Workbench',
+      icon: <Shield className="w-4 h-4 shrink-0" />,
+      socOnly: true,
+    },
+    {
+      route: 'analytics',
+      label: 'Analytics & Trends',
+      icon: <BarChart3 className="w-4 h-4 shrink-0" />,
+    },
   ];
+
+  const visibleNav = navItems.filter((item) => !item.socOnly || isSoc);
 
   const handleSelect = (route: AppRoute) => {
     onNavigate(route);
@@ -51,27 +70,25 @@ export const AppShell: React.FC<AppShellProps> = ({ activeRoute, onNavigate, chi
     onNavigate('landing');
   };
 
-  const visibleNavItems = navItems.filter(
-    (item) => !item.adminOnly || profile?.role === 'admin'
-  );
-
   return (
     <div className="min-h-screen bg-[#0F172A] text-slate-100 flex flex-col lg:flex-row">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-[#1E293B] border-r border-[#334155]">
+      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-[#1E293B] border-r border-[#334155] print:hidden">
         <div className="h-16 px-6 flex items-center border-b border-[#334155]">
           <button
             type="button"
             onClick={() => handleSelect('landing')}
             className="text-lg font-bold tracking-tight text-slate-50 font-display whitespace-nowrap"
           >
-            CyberGuard NG
+            FUD-CSIRT Portal
           </button>
         </div>
 
         <nav className="flex-1 px-3 py-5 space-y-1">
-          {visibleNavItems.map((item) => {
-            const active = activeRoute === item.route;
+          {visibleNav.map((item) => {
+            const active =
+              activeRoute === item.route ||
+              (item.route === 'incidents' && activeRoute === 'incident-detail');
             return (
               <button
                 key={item.route}
@@ -92,11 +109,15 @@ export const AppShell: React.FC<AppShellProps> = ({ activeRoute, onNavigate, chi
 
         <div className="p-4 border-t border-[#334155] space-y-3">
           {profile && (
-            <div className="px-2">
-              <div className="text-sm font-semibold text-slate-100 truncate">{profile.fullName}</div>
+            <div className="px-2 space-y-0.5">
+              <div className="text-sm font-semibold text-slate-100 truncate">
+                {profile.fullName}
+              </div>
+              <div className="text-xs text-[#38BDF8] capitalize">
+                {profile.role} · {profile.affiliation}
+              </div>
               <div className="text-xs text-slate-400 truncate">
-                {profile.role === 'admin' ? 'Administrator' : 'Learner'} · Score{' '}
-                <span className="font-mono-code tabular-nums text-[#38BDF8]">{profile.cyberScore}</span>
+                {profile.departmentOrFaculty}
               </div>
             </div>
           )}
@@ -123,9 +144,8 @@ export const AppShell: React.FC<AppShellProps> = ({ activeRoute, onNavigate, chi
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        {/* Top Contextual Header */}
-        <header className="sticky top-0 z-30 h-14 sm:h-16 bg-[#0F172A]/95 backdrop-blur-md border-b border-[#334155] px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+      <div className="flex-1 lg:pl-64 print:pl-0 flex flex-col min-w-0">
+        <header className="sticky top-0 z-30 h-14 sm:h-16 bg-[#0F172A]/95 backdrop-blur-md border-b border-[#334155] px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 print:hidden">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -140,29 +160,20 @@ export const AppShell: React.FC<AppShellProps> = ({ activeRoute, onNavigate, chi
             </span>
           </div>
 
-          <div className="flex items-center gap-4 shrink-0">
-            {profile && (
-              <span className="hidden sm:inline text-xs text-slate-400">
-                Resilience Score:{' '}
-                <strong className="font-mono-code tabular-nums text-[#38BDF8]">
-                  {profile.cyberScore}/100
-                </strong>
-              </span>
-            )}
+          <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
-              onClick={() => handleSelect('simulator')}
+              onClick={() => handleSelect('report')}
               className="px-3.5 py-1.5 rounded-lg bg-[#38BDF8] text-[#0F172A] text-xs font-semibold hover:bg-[#7DD3FC] transition-colors whitespace-nowrap shrink-0"
             >
-              Launch Simulator
+              Report Incident
             </button>
           </div>
         </header>
 
-        {/* Mobile Drawer */}
         {mobileMenuOpen && (
-          <div className="lg:hidden bg-[#1E293B] border-b border-[#334155] px-4 py-3 space-y-1">
-            {visibleNavItems.map((item) => {
+          <div className="lg:hidden bg-[#1E293B] border-b border-[#334155] px-4 py-3 space-y-1 print:hidden">
+            {visibleNav.map((item) => {
               const active = activeRoute === item.route;
               return (
                 <button
@@ -197,7 +208,7 @@ export const AppShell: React.FC<AppShellProps> = ({ activeRoute, onNavigate, chi
           </div>
         )}
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 print:p-0 max-w-7xl print:max-w-none w-full mx-auto">
           {children}
         </main>
       </div>
